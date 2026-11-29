@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -183,5 +184,29 @@ func TestNewErrors(t *testing.T) {
 func TestDefaultMaxBodySizeMatchesCommand(t *testing.T) {
 	if prismwaf.DefaultMaxBodySize != waf.DefaultMaxBodySize {
 		t.Errorf("DefaultMaxBodySize = %d, want %d", prismwaf.DefaultMaxBodySize, waf.DefaultMaxBodySize)
+	}
+}
+
+func TestBlockDetails(t *testing.T) {
+	var auditLog, logs bytes.Buffer
+	w, err := prismwaf.New(prismwaf.Options{
+		AuditLog:     &auditLog,
+		Logger:       slog.New(slog.NewTextHandler(&logs, nil)),
+		LogEvents:    true,
+		BlockDetails: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(w.Middleware(app), "GET", sqli, "", "")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "\nReason: SQL injection in the query string, rule SQLI-001 (") {
+		t.Errorf("response %d %q", rec.Code, rec.Body)
+	}
+	var e struct{ Message string }
+	if err := json.Unmarshal(auditLog.Bytes(), &e); err != nil || !strings.HasPrefix(e.Message, "Blocked: SQL injection in the query string") {
+		t.Errorf("audit event %q, %v", e.Message, err)
+	}
+	if !strings.Contains(logs.String(), `msg="security event"`) {
+		t.Errorf("log:\n%s", logs.String())
 	}
 }

@@ -281,6 +281,8 @@ curl "http://localhost:8080/search?q=1'+OR+'1'='1"     # 403
 | `TrustedProxies` | (none) | `-trusted-proxies`, IPs or CIDRs |
 | `AuditLog` | `os.Stdout` | `-audit-log`; any `io.Writer`, `io.Discard` to turn it off |
 | `Logger` | `slog.Default()` | The operational log |
+| `LogEvents` | `false` | `-log-events` |
+| `BlockDetails` | `false` | `-block-details` |
 
 `New` validates the options like the command validates its flags and
 returns an error for invalid ones. Blocked requests get the same

@@ -52,6 +52,36 @@ can declare `Keywords`: substrings that every match must contain. The regex
 only runs when one of them is present, which makes typical inspection about
 10× faster.
 
+## Built-in signatures
+
+Each audit event names the signature in `rule.id` and what it detects in
+`rule.description`; the event's `message` puts it in a sentence (see
+[Audit log](audit-log.md#audit-log)).
+
+| ID | Category | Detects |
+|----|----------|---------|
+| `SQLI-001` | `sqli` | SQL tautology that makes a condition always true, such as ' OR '1'='1 |
+| `SQLI-002` | `sqli` | UNION SELECT that appends the results of another query |
+| `SQLI-003` | `sqli` | stacked SQL statement that drops data or runs a stored procedure, such as '; DROP TABLE |
+| `SQLI-004` | `sqli` | access to database system tables, such as information_schema |
+| `SQLI-005` | `sqli` | time-based blind SQL injection, such as SLEEP() or WAITFOR DELAY |
+| `SQLI-006` | `sqli` | SQL file access or error-based extraction, such as LOAD_FILE() or EXTRACTVALUE() |
+| `SQLI-007` | `sqli` | quote followed by an SQL comment that cuts off the rest of the query, such as admin'-- |
+| `XSS-001` | `xss` | &lt;script&gt; tag |
+| `XSS-002` | `xss` | javascript:, vbscript: or data:text/html URL |
+| `XSS-003` | `xss` | HTML tag with an event handler, such as &lt;img onerror=...&gt; |
+| `XSS-004` | `xss` | quote that breaks out of an HTML attribute into an event handler, such as " onmouseover= |
+| `XSS-005` | `xss` | tag that embeds active content: &lt;iframe&gt;, &lt;object&gt;, &lt;embed&gt; or &lt;applet&gt; |
+| `XSS-006` | `xss` | JavaScript call typical of XSS payloads, such as alert() or document.cookie |
+| `PT-001` | `path-traversal` | parent directory reference ../ that leaves the intended directory |
+| `PT-002` | `path-traversal` | well-known system file, such as /etc/passwd or win.ini |
+| `CMDI-001` | `command-injection` | shell command after a command separator, such as ; cat /etc/passwd or $(curl ...) |
+| `CMDI-002` | `command-injection` | invocation of a shell, such as /bin/sh, cmd.exe /c or powershell - |
+| `XXE-001` | `xxe` | XML external entity or external DTD (SYSTEM or PUBLIC) |
+| `XXE-002` | `xxe` | XML entity built from other entities, as in entity expansion ("billion laughs") |
+| `XXE-003` | `xxe` | XInclude, which can include local files |
+| `JNDI-001` | `jndi-injection` | JNDI lookup ${jndi:...} that exploits Log4Shell (CVE-2021-44228) |
+
 ## JSON and XML bodies
 
 Bodies with a JSON content type (`application/json`, `application/*+json`)

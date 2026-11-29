@@ -1,6 +1,7 @@
 package waf
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +129,16 @@ type Config struct {
 	// TrustedProxies are allowed to report the client address in
 	// X-Forwarded-For.
 	TrustedProxies TrustedProxies
+	// LogEvents also writes every audit event to the operational log, as
+	// one line with its message, rule and location, for log-based
+	// monitoring without the audit log.
+	LogEvents bool
+	// BlockDetails tells clients why their request was rejected: the
+	// category, the part of the request and the rule (audit.PublicReason),
+	// without the matched data. It helps developers of the application
+	// and its clients with false positives, but also tells attackers which
+	// rule to evade, so it is off by default.
+	BlockDetails bool
 	// Logger is the operational log. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -162,6 +173,9 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 	detect := cfg.Mode == ModeDetect
 	var overload overloadLog
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cfg.BlockDetails {
+			r = r.WithContext(context.WithValue(r.Context(), eventSlotKey{}, &eventSlot{}))
+		}
 		protocol, codec := grpc.ProtocolOf(r)
 		// forward passes the request on to next, through a recorder of
 		// failures if needed.
@@ -465,21 +479,52 @@ func checkAPI(cfg Config, logger *slog.Logger, r *http.Request) string {
 // user who is blocked by mistake can report it. Rule details are not
 // disclosed to the client. gRPC calls get a gRPC status, and requests to
 // GraphQL endpoints a GraphQL error, so that their clients can show it.
+//
+// With Config.BlockDetails, the response also says why, if the event of
+// eventID was written for this request.
 func blockResponse(w http.ResponseWriter, r *http.Request, cfg Config, protocol grpc.Protocol, code int, eventID string) {
+	reason := publicReason(r, eventID)
+	msg := http.StatusText(code) + "; event ID: " + eventID
+	if reason != "" {
+		msg += "; reason: " + reason
+	}
 	switch {
 	case protocol != grpc.None:
-		grpc.WriteError(w, protocol, grpc.StatusFromHTTP(code), http.StatusText(code)+"; event ID: "+eventID)
+		grpc.WriteError(w, protocol, grpc.StatusFromHTTP(code), msg)
 	case cfg.GraphQL != nil && cfg.GraphQL.Handles(r.URL.Path):
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(code)
 		json.NewEncoder(w).Encode(graphqlResponse{Errors: []graphqlError{{
-			Message:    http.StatusText(code) + "; event ID: " + eventID,
-			Extensions: graphqlExtensions{Code: strings.ToUpper(strings.ReplaceAll(http.StatusText(code), " ", "_")), EventID: eventID},
+			Message:    msg,
+			Extensions: graphqlExtensions{Code: strings.ToUpper(strings.ReplaceAll(http.StatusText(code), " ", "_")), EventID: eventID, Reason: reason},
 		}}})
 	default:
-		http.Error(w, http.StatusText(code)+"\nEvent ID: "+eventID, code)
+		body := http.StatusText(code) + "\nEvent ID: " + eventID
+		if reason != "" {
+			body += "\nReason: " + reason
+		}
+		http.Error(w, body, code)
 	}
+}
+
+// eventSlotKey is the context key of the eventSlot of a request, with
+// Config.BlockDetails.
+type eventSlotKey struct{}
+
+// eventSlot holds the last audit event written for a request, for
+// blockResponse.
+type eventSlot struct {
+	id, reason string
+}
+
+// publicReason returns the audit.PublicReason of the event eventID if it
+// was written for r, or "".
+func publicReason(r *http.Request, eventID string) string {
+	if s, ok := r.Context().Value(eventSlotKey{}).(*eventSlot); ok && s.id == eventID {
+		return s.reason
+	}
+	return ""
 }
 
 type graphqlResponse struct {
@@ -494,6 +539,7 @@ type graphqlError struct {
 type graphqlExtensions struct {
 	Code    string `json:"code"`
 	EventID string `json:"eventId"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // bufferedBody returns the request body that the Inspector buffered, or
@@ -526,7 +572,7 @@ func logCRSEvent(cfg Config, logger *slog.Logger, r *http.Request, id string, re
 	}
 	e.CRS = detail
 	if a := res.Attack(); a != nil {
-		e.Rule = &audit.Rule{ID: strconv.Itoa(a.ID), Category: crsCategory(a.Tags)}
+		e.Rule = &audit.Rule{ID: strconv.Itoa(a.ID), Category: crsCategory(a.Tags), Description: a.Message}
 		location, field, _ := strings.Cut(a.Variable, ":")
 		value, truncated := audit.Truncate(a.Value, maxLoggedValue)
 		data, _ := audit.Truncate(a.Data, maxLoggedData)
@@ -539,7 +585,7 @@ func logCRSEvent(cfg Config, logger *slog.Logger, r *http.Request, id string, re
 			ValueTruncated: truncated,
 		}
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // logRateLimitEvent writes an audit event for the first request of a
@@ -551,7 +597,7 @@ func logRateLimitEvent(cfg Config, logger *slog.Logger, r *http.Request, d ratel
 		Client:     d.Client.String(),
 		RetryAfter: retryAfterSeconds(d.RetryAfter),
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // logAbuseEvent writes an audit event for the first rejected request of a
@@ -563,7 +609,7 @@ func logAbuseEvent(cfg Config, logger *slog.Logger, r *http.Request, d abuse.Dec
 		Client:     d.Client.String(),
 		RetryAfter: retryAfterSeconds(d.RetryAfter),
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // logBotEvent writes an audit event for the first challenged or blocked
@@ -587,7 +633,7 @@ func logBotEvent(cfg Config, logger *slog.Logger, r *http.Request, d bot.Decisio
 			e.Bot.Challenge = "captcha"
 		}
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // logAPIEvent writes an audit event for a request that API protection
@@ -596,7 +642,7 @@ func logAPIEvent(cfg Config, logger *slog.Logger, r *http.Request, a *audit.API)
 	e := newEvent(cfg, r, audit.NewID(), "api", nil)
 	a.Message, _ = audit.Truncate(a.Message, maxLoggedData)
 	e.API = a
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 	return e.ID
 }
 
@@ -608,7 +654,7 @@ func logBanEvent(cfg Config, logger *slog.Logger, r *http.Request, d ddos.BanDec
 		Client:     d.Client.String(),
 		RetryAfter: retryAfterSeconds(d.RetryAfter),
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // logConcurrencyEvent writes an audit event for the first rejected request
@@ -620,7 +666,7 @@ func logConcurrencyEvent(cfg Config, logger *slog.Logger, r *http.Request, d ddo
 		Client:     d.Client.String(),
 		RetryAfter: 1,
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // logSlowRequest writes an audit event for a request whose body was too
@@ -628,7 +674,7 @@ func logConcurrencyEvent(cfg Config, logger *slog.Logger, r *http.Request, d ddo
 func logSlowRequest(cfg Config, logger *slog.Logger, r *http.Request) string {
 	e := newEvent(cfg, r, audit.NewID(), "slow_request", nil)
 	e.Action = "block"
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 	return e.ID
 }
 
@@ -670,7 +716,7 @@ func overloadResponse(w http.ResponseWriter, protocol grpc.Protocol) {
 func logGeoEvent(cfg Config, logger *slog.Logger, r *http.Request, d geo.Decision) {
 	e := newEvent(cfg, r, d.EventID, "geo", nil)
 	e.Geo = &audit.Geo{List: d.List, Client: d.Client.String()}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 }
 
 // retryAfterSeconds rounds a wait up to whole seconds for Retry-After.
@@ -695,7 +741,7 @@ func logEvent(cfg Config, logger *slog.Logger, r *http.Request, reason string, m
 	if m != nil {
 		value, truncated := audit.Truncate(m.Value, maxLoggedValue)
 		data, _ := audit.Truncate(m.Data, maxLoggedData)
-		e.Rule = &audit.Rule{ID: m.Signature.ID, Category: m.Signature.Category}
+		e.Rule = &audit.Rule{ID: m.Signature.ID, Category: m.Signature.Category, Description: m.Signature.Description}
 		e.Match = &audit.Match{
 			Location:       string(m.Location),
 			Field:          m.Field,
@@ -706,7 +752,7 @@ func logEvent(cfg Config, logger *slog.Logger, r *http.Request, reason string, m
 			ValueTruncated: truncated,
 		}
 	}
-	writeEvent(cfg, logger, e)
+	writeEvent(cfg, logger, r, e)
 	return e.ID
 }
 
@@ -733,13 +779,39 @@ func newEvent(cfg Config, r *http.Request, id, reason string, m *Match) *audit.E
 	return e
 }
 
-func writeEvent(cfg Config, logger *slog.Logger, e *audit.Event) {
+// writeEvent completes e with its message and writes it to the audit log
+// and, with Config.LogEvents, the operational log.
+func writeEvent(cfg Config, logger *slog.Logger, r *http.Request, e *audit.Event) {
+	e.Message = audit.Describe(e)
+	if s, ok := r.Context().Value(eventSlotKey{}).(*eventSlot); ok {
+		s.id, s.reason = e.ID, audit.PublicReason(e)
+	}
+	if cfg.LogEvents {
+		logSecurityEvent(logger, e)
+	}
 	if cfg.Audit == nil {
 		return
 	}
 	if err := cfg.Audit.Log(e); err != nil {
 		logger.Error("failed to write audit event", "event_id", e.ID, "error", err)
 	}
+}
+
+// logSecurityEvent writes e to the operational log as one line.
+func logSecurityEvent(logger *slog.Logger, e *audit.Event) {
+	args := []any{"event_id", e.ID, "action", e.Action, "reason", e.Reason, "client_ip", e.ClientIP}
+	if e.Rule != nil {
+		args = append(args, "rule", e.Rule.ID, "category", e.Rule.Category)
+	}
+	if m := e.Match; m != nil {
+		args = append(args, "location", m.Location)
+		if m.Field != "" {
+			args = append(args, "field", m.Field)
+		}
+	}
+	uri, _ := audit.Truncate(e.Request.URI, maxLoggedHeader)
+	args = append(args, "method", e.Request.Method, "uri", uri, "message", e.Message)
+	logger.Warn("security event", args...)
 }
 
 func requestSummary(r *http.Request, m *Match) audit.Request {

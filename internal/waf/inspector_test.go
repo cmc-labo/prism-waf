@@ -534,3 +534,12 @@ func BenchmarkInspectManyFields(b *testing.B) {
 		})
 	}
 }
+
+// Every built-in signature says what it detects, for audit events.
+func TestDefaultSignaturesHaveDescriptions(t *testing.T) {
+	for _, s := range DefaultSignatures {
+		if s.Description == "" {
+			t.Errorf("%s has no description", s.ID)
+		}
+	}
+}

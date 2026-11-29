@@ -57,6 +57,8 @@ func main() {
 	flag.Int64Var(&cfg.maxBody, "max-body", waf.DefaultMaxBodySize, "maximum request body size in bytes to inspect; larger requests are rejected")
 	flag.StringVar(&cfg.mode, "mode", string(waf.ModeBlock), `"block" to reject detected requests, "detect" to only log them`)
 	flag.StringVar(&cfg.auditLog, "audit-log", "-", `file to append audit events (JSON Lines) to; "-" for standard output`)
+	flag.BoolVar(&cfg.logEvents, "log-events", false, "also write every audit event to the operational log as one line with its message, rule and location")
+	flag.BoolVar(&cfg.blockDetails, "block-details", false, "tell clients in the error response which rule rejected their request and where it matched (not the matched data); helps with false positives, but also helps attackers")
 	flag.StringVar(&cfg.trustedProxies, "trusted-proxies", "", "comma-separated IPs or CIDRs of proxies whose X-Forwarded-For is trusted")
 	flag.StringVar(&cfg.rateLimit, "rate-limit", "", `maximum requests per client (IP address, /64 for IPv6) as N/WINDOW, e.g. "300/1m"; excess requests get 429`)
 	flag.Var(&cfg.rateLimitPaths, "rate-limit-path", `per-client limit for one path as "[METHOD ]PATH=N/WINDOW", e.g. "POST /login=5/1m" or "/api/*=100/1m"; repeatable`)
@@ -174,6 +176,8 @@ type config struct {
 	crsAfter             stringList
 	mode                 string
 	auditLog             string
+	logEvents            bool
+	blockDetails         bool
 	trustedProxies       string
 	rateLimit            string
 	rateLimitPaths       stringList
@@ -1020,6 +1024,8 @@ func run(cfg config, logger *slog.Logger) error {
 		Mode:            mode,
 		Audit:           auditLogger,
 		TrustedProxies:  tp,
+		LogEvents:       cfg.logEvents,
+		BlockDetails:    cfg.blockDetails,
 		Logger:          logger,
 	})
 	if cfg.hsts.MaxAge > 0 {
@@ -1238,6 +1244,9 @@ func run(cfg config, logger *slog.Logger) error {
 	}
 	if srv.TLSConfig != nil && srv.TLSConfig.ClientAuth != tls.NoClientCert {
 		logger.Info("client certificate authentication enabled", "mode", srv.TLSConfig.ClientAuth.String(), "ca", cfg.clientCA)
+	}
+	if cfg.blockDetails {
+		logger.Warn("block details enabled: error responses tell clients which rule rejected their request; disable -block-details once false positives are sorted out")
 	}
 	if mode == waf.ModeDetect {
 		logger.Warn("detection mode: attacks are logged but NOT blocked")

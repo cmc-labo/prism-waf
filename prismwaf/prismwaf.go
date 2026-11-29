@@ -46,14 +46,17 @@
 //
 // The plain text body contains the status text and the ID of the audit
 // event, e.g. "Forbidden\nEvent ID: ...", so that a user can report a false
-// positive. gRPC calls get a gRPC status instead.
+// positive; with Options.BlockDetails, also a line "Reason: ..." that names
+// the rule and the part of the request. gRPC calls get a gRPC status
+// instead.
 //
 // # Audit log
 //
 // Every blocked or detected request is written to Options.AuditLog as
 // one JSON object per line (JSON Lines), with the event ID, the client
 // address, the reason (such as "signature", "crs", "body_too_large" or
-// "rate_limit") and the details of the match. Sensitive headers such as
+// "rate_limit"), the details of the match and a message for people that
+// says what was detected, where, by which rule and what matched. Sensitive headers such as
 // Authorization and Cookie are masked.
 //
 // # Client address
@@ -156,6 +159,14 @@ type Options struct {
 	// Logger is the operational log, e.g. for a full rate limiter. Nil
 	// uses [slog.Default].
 	Logger *slog.Logger
+	// LogEvents also writes every audit event to Logger, as one line with
+	// its message, rule and location, as -log-events does.
+	LogEvents bool
+	// BlockDetails tells clients in the error response which rule
+	// rejected their request and in which part of it, without the matched
+	// data, as -block-details does. It helps with false positives, but
+	// also tells attackers which rule to evade, so it is off by default.
+	BlockDetails bool
 }
 
 // WAF inspects requests. Create it with [New] and wrap handlers with
@@ -171,7 +182,7 @@ type WAF struct {
 // invalid, e.g. an unknown [Engine] or [Mode], a malformed rate limit or
 // address, or CRS options without the CRS engine.
 func New(opts Options) (*WAF, error) {
-	cfg := waf.Config{Logger: opts.Logger}
+	cfg := waf.Config{Logger: opts.Logger, LogEvents: opts.LogEvents, BlockDetails: opts.BlockDetails}
 	switch opts.Engine {
 	case "", EngineBuiltin, EngineCRS, EngineBoth:
 	default:

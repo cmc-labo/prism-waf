@@ -39,8 +39,12 @@ type Event struct {
 	// attempts), "enumeration" (too many distinct IDs), "bot", "geo" or
 	// "api" (API protection).
 	Reason string `json:"reason"`
-	Rule   *Rule  `json:"rule,omitempty"`
-	Match  *Match `json:"match,omitempty"`
+	// Message describes the event in a sentence for people: what was
+	// detected, where in the request, by which rule and what matched. It
+	// is set by Describe; see there.
+	Message string `json:"message,omitempty"`
+	Rule    *Rule  `json:"rule,omitempty"`
+	Match   *Match `json:"match,omitempty"`
 	// CRS holds the details of an OWASP CRS detection.
 	CRS *CRS `json:"crs,omitempty"`
 	// RateLimit holds the details of an exceeded rate limit, failure limit
@@ -152,6 +156,9 @@ type CRSRule struct {
 type Rule struct {
 	ID       string `json:"id"`
 	Category string `json:"category"`
+	// Description says what the rule detects: of a built-in signature,
+	// or the message of the CRS rule.
+	Description string `json:"description,omitempty"`
 }
 
 // Match describes where and how the rule matched.

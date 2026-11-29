@@ -57,8 +57,11 @@ See [OWASP Core Rule Set](crs.md#options) for details and use cases.
 |------|---------|-------------|
 | `-audit-log` | `-` (standard output) | File to append audit events to (created with mode `0600`) |
 | `-trusted-proxies` | (none) | Comma-separated IPs/CIDRs of proxies whose `X-Forwarded-For` is trusted |
+| `-log-events` | `false` | Also write every audit event to the operational log as one line with its message, rule and location |
+| `-block-details` | `false` | Tell clients in the error response which rule rejected their request and where it matched (not the matched data); helps with false positives, but also helps attackers |
 
-See [Audit log](audit-log.md#audit-log) and
+See [Audit log](audit-log.md#audit-log),
+[Details for clients and in the log](audit-log.md#details-for-clients-and-in-the-log) and
 [Client IP](audit-log.md#client-ip).
 
 ## Rate limiting

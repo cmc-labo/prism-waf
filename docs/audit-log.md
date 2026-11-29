@@ -42,7 +42,12 @@ file instead (created with mode `0600`, since payloads may contain secrets).
   "remote_addr": "10.0.0.5:34402",
   "action": "block",
   "reason": "signature",
-  "rule": { "id": "SQLI-002", "category": "sqli" },
+  "message": "Blocked: SQL injection in the query string, rule SQLI-002 (UNION SELECT that appends the results of another query); matched \"union(select\".",
+  "rule": {
+    "id": "SQLI-002",
+    "category": "sqli",
+    "description": "UNION SELECT that appends the results of another query"
+  },
   "match": {
     "location": "query",
     "data": "union(select",
@@ -66,8 +71,9 @@ file instead (created with mode `0600`, since payloads may contain secrets).
 | `client_ip` | Client address (see [Client IP](#client-ip)). |
 | `action` | `block`, `challenge` (a [bot challenge](bot-protection.md) was served), or `detect` in detection mode. |
 | `reason` | `signature`, `crs`, `body_too_large`, `rate_limit`, `failure_limit`, `enumeration`, `concurrency`, `ban`, `slow_request`, `bot`, `geo` or `api`. |
+| `message` | What happened in a sentence for people: the action, what was detected, where in the request, by which rule, and what matched (quoted, at most 120 bytes). Also for the other reasons, e.g. `Blocked: client 203.0.113.7/32 exceeded the rate limit POST /login=5/1m; retry after 12s.` Meant for reading and alerting; use the other fields in scripts, as its wording may change. |
 | `country` | With `-geo-db`: the client's country, e.g. `JP`, or `XX` if unknown. Absent for private addresses. See [Geo filtering](geo-filtering.md). |
-| `rule` | The signature that matched. For the CRS, the most severe matched rule, e.g. `{"id": "942100", "category": "sqli"}`, or the rule that rejected the request on its own (e.g. 200002). |
+| `rule` | The signature that matched, with `description`, what it detects. For the CRS, the most severe matched rule, e.g. `{"id": "942100", "category": "sqli", "description": "SQL Injection Attack Detected via libinjection"}`, or the rule that rejected the request on its own (e.g. 200002). |
 | `match.location`, `match.field` | Where it matched: `path`, `query`, `header` (with the header name), `body` (with the path of the value for JSON and XML bodies), `graphql` (with the argument, e.g. `user(name)`) or `grpc` (with the message and field, e.g. `[0].filter.name`). For the CRS, the ModSecurity variable and key, e.g. `ARGS` and `json.user.name`. |
 | `match.data` | The text the signature matched, after normalization. |
 | `match.value` | The raw value that was inspected, i.e. the payload as sent. Truncated to 4 KiB (`value_truncated`, `value_length`). |
@@ -80,7 +86,8 @@ file instead (created with mode `0600`, since payloads may contain secrets).
 | `request.headers` | Request headers. `Authorization`, `Cookie` and other credential headers are `[REDACTED]`, unless the attack was found in that header. |
 
 The response to the client only contains the event ID; rule details are not
-disclosed.
+disclosed, unless `-block-details` is set (see
+[Details for clients and in the log](#details-for-clients-and-in-the-log)).
 
 Examples with [jq](https://jqlang.github.io/jq/):
 
@@ -91,7 +98,47 @@ jq -r .client_ip audit.log | sort | uniq -c | sort -rn | head
 jq -r '.rule.id // .reason' audit.log | sort | uniq -c | sort -rn
 # Look up an event reported by a user
 jq 'select(.id == "a09a5cdef27be9cb")' audit.log
+# What happened recently, in words
+jq -r '[.time, .id, .message] | @tsv' audit.log | tail -20
 ```
+
+### Details for clients and in the log
+
+Two options add the context of the audit events elsewhere. Both are off by
+default.
+
+**`-log-events`** also writes every audit event to the operational log
+(standard error) as one line, for log-based monitoring that does not
+collect the audit log:
+
+```
+level=WARN msg="security event" event_id=a09a5cdef27be9cb action=block reason=signature client_ip=203.0.113.7 rule=SQLI-002 category=sqli location=query method=GET uri="/items?id=1+UNION(SELECT+password+FROM+users)" message="Blocked: SQL injection in the query string, rule SQLI-002 (UNION SELECT that appends the results of another query); matched \"union(select\"."
+```
+
+Under attack this means a line per attack request; events of rate limits,
+bots and countries are logged once per client and minute, as in the audit
+log.
+
+**`-block-details`** tells clients why their request was rejected, after
+the event ID:
+
+```
+Forbidden
+Event ID: a09a5cdef27be9cb
+Reason: SQL injection in the query string, rule SQLI-002 (UNION SELECT that appends the results of another query)
+```
+
+GraphQL errors have it in the message and in `extensions.reason`, gRPC
+calls in `grpc-message`. It is given for the built-in signatures, the CRS,
+API protection, too large and too slow bodies; requests over a rate limit,
+bans, bots and countries get the usual response, as their status code
+already says why. The matched data is never sent back.
+
+The reason helps developers of the application and of its API clients
+find false positives without access to the audit log, e.g. on a staging
+system. It also tells attackers which rule to evade, so PrismWAF logs a
+warning at startup when it is on; turn it off in production once the false
+positives are sorted out.
 
 ### Client IP
 

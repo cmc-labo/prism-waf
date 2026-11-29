@@ -253,9 +253,11 @@ type auditEvent struct {
 	Action   string `json:"action"`
 	ClientIP string `json:"client_ip"`
 	Country  string `json:"country"`
+	Message  string `json:"message"`
 	Rule     *struct {
-		ID       string `json:"id"`
-		Category string `json:"category"`
+		ID          string `json:"id"`
+		Category    string `json:"category"`
+		Description string `json:"description"`
 	} `json:"rule"`
 	Match *struct {
 		Location string `json:"location"`

@@ -20,6 +20,7 @@ PrismWAF has two kinds of tests:
 | [Denial of service protection](ddos.md) | [`ddos_test.go`](#denial-of-service-protection) | [2026-11-20](#results-6) |
 | [Deployment options](deployment.md) | [`deploy_test.go`](#deployment-options) | [2026-11-22](#results-7) |
 | [Rate limit alerts](rate-limiting.md#alerts) | [`alert_test.go`](#rate-limit-alerts) | [2026-11-25](#results-8) |
+| [Event details](audit-log.md#details-for-clients-and-in-the-log) | [`details_test.go`](#event-details) | [2026-11-30](#results-9) |
 
 ```sh
 go test ./...                                      # unit tests
@@ -42,6 +43,7 @@ The E2E tests have the `e2e` build tag, so `go test ./...` skips them.
 - [Denial of service protection](#denial-of-service-protection)
 - [Deployment options](#deployment-options)
 - [Rate limit alerts](#rate-limit-alerts)
+- [Event details](#event-details)
 
 ## Requirements
 
@@ -1074,3 +1076,36 @@ tests, and the code was restored:
 |---------|----------|-----|
 | The time in alerts was measured from the start of the window, which has nothing to do with the attack, and a burst read "within 0s" | `TestRateLimitAlerts` | Measured from the first rejected request; "less than a second" for shorter times |
 | The resolution of a clients alert reported "N clients in total", the sum of the windows, in which the same clients count several times | Review of the documentation | It reports the most clients of a window |
+
+## Event details
+
+```sh
+go test ./internal/audit ./internal/waf ./prismwaf
+go test -tags e2e -run 'TestEventDetails' -v ./e2e/
+```
+
+### What is tested
+
+| Test | Checks |
+|------|--------|
+| `TestEventDetails` (E2E) | By default, an SQL injection gets the usual `403` without a reason, and its audit event has `rule.description` and the exact `message`; nothing in the operational log. With `-engine both -block-details -log-events`: a startup warning; the response names the category, the query string and rule `SQLI-001` but not the matched data; a `security event` log line with the event ID, action, reason, rule, category, location and message. A scanner's User-Agent detected only by the CRS: the reason and message name rule 913100 with the CRS rule message and anomaly score, and quote only the matched text (`sqlmap`), not Coraza's "Matched Data: … found within …". A request over a rate limit gets no reason |
+| `TestDescribe` in `internal/audit` (unit) | The message and public reason of each kind of event: signatures in a JSON body field and Base64-decoded data, in detection mode; a header with control characters and data over 120 bytes (escaped, shortened); CRS with and without an attack rule; too large bodies; API, rate and failure limits, bots and countries, which have no public reason |
+| `TestEventDetails`, `TestBlockDetailsGraphQL` in `internal/waf` (unit) | The response body with and without `BlockDetails`; the log line only with `LogEvents`; the reason in the message and `extensions.reason` of GraphQL errors |
+| `TestDefaultSignaturesHaveDescriptions` in `internal/waf` (unit) | Every built-in signature has a description |
+| `TestBlockDetails` in `prismwaf` (unit) | `Options.BlockDetails` and `Options.LogEvents` of the library |
+
+### Results
+
+2026-11-30, Linux arm64, Go 1.25.0:
+
+| Test | Result | Time |
+|------|--------|-----:|
+| `TestEventDetails` | Pass | 0.1s |
+
+The short E2E suite (`-short`) passed in 86 s, and the unit tests passed
+with the race detector.
+
+| Problem | Found by | Fix |
+|---------|----------|-----|
+| A CRS event with only a rule that rejects on its own (e.g. 200002, an unparsable body) read "Attack, OWASP CRS rule …" | `TestDescribe` | "rejected by OWASP CRS rule …" |
+| CRS messages quoted Coraza's whole "Matched Data: X found within VARIABLE: value" | `TestEventDetails` (E2E) | Only X is quoted; `match.data` keeps the full text |
