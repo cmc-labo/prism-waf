@@ -93,7 +93,9 @@ func TestRateLimitAlertFlags(t *testing.T) {
 	}{
 		{[]string{"-alert-rate-limited-client", "10/1m"}, "-alert-rate-limited-* options require -rate-limit or -rate-limit-path"},
 		{[]string{"-rate-limit", "10/1m", "-alert-rate-limited-requests", "many"}, "invalid -alert-rate-limited-requests"},
-		{[]string{"-rate-limit", "10/1m", "-alert-webhook", "http://127.0.0.1:1/x"}, "-alert-webhook and -alert-command require an -alert-rate-limited-* threshold"},
+		{[]string{"-rate-limit", "10/1m", "-alert-webhook", "http://127.0.0.1:1/x"}, "-alert-webhook and -alert-command require an -alert-rate-limited-* or -alert-bot-* threshold"},
+		{[]string{"-alert-bot-client", "10/1m"}, "-alert-bot-* options require -bot-protection"},
+		{[]string{"-bot-protection", "-alert-bot-requests", "many"}, "invalid -alert-bot-requests"},
 		{[]string{"-rate-limit", "10/1m", "-alert-rate-limited-client", "10/1m", "-alert-notify-rate-limit", "off"}, "-alert-notify-rate-limit requires -alert-webhook or -alert-command"},
 	} {
 		out, err := runWAF(t, tc.args...)
@@ -101,4 +103,74 @@ func TestRateLimitAlertFlags(t *testing.T) {
 			t.Errorf("%q: %v, output %s", tc.args, err, out)
 		}
 	}
+}
+
+// TestBotAlerts makes two clients that look automated hit bot protection:
+// one is challenged, the other blocked by its score. Each client, the
+// number of clients and the number of challenged or blocked requests are
+// alerted once at the webhook and from the command, and resolved after a
+// quiet window; browsers do not count.
+func TestBotAlerts(t *testing.T) {
+	hook, cmd := startWebhook(t), newCommand(t)
+	w := startWAF(t, wafOptions{args: []string{
+		"-trusted-proxies", "127.0.0.1",
+		"-bot-protection", "-bot-block-score", "80",
+		"-alert-bot-requests", "6/4s",
+		"-alert-bot-clients", "2/4s",
+		"-alert-bot-client", "3/4s",
+		"-alert-webhook", hook.URL, "-alert-command", cmd.line,
+	}})
+	w.waitLog(t, "bot alerts enabled", "requests=6/4s", "clients=2/4s", "client=3/4s", "rate_limit=10/1h")
+	browser := w.client(t, xff(browserHeaders, "198.51.100.9"))
+	automated := w.client(t, curl("203.0.113.7"))
+	fake := w.client(t, xff(map[string]string{"User-Agent": chromeUA}, "198.51.100.4"))
+	for range 3 {
+		if r := browser.get("/"); r.StatusCode != http.StatusOK {
+			t.Fatalf("browser: status %d", r.StatusCode)
+		}
+	}
+	for range 3 {
+		// curl: challenged.
+		if r := automated.get("/"); r.StatusCode != http.StatusForbidden {
+			t.Fatalf("curl: status %d", r.StatusCode)
+		}
+	}
+	for range 3 {
+		// A browser User-Agent without a browser's headers: blocked.
+		if r := fake.get("/"); r.StatusCode != http.StatusForbidden {
+			t.Fatalf("fake browser: status %d", r.StatusCode)
+		}
+	}
+
+	got := cmd.wait(t, 4, 10*time.Second)
+	gotHook := hook.wait(t, 4, 5*time.Second)
+	var events []string
+	for i, n := range got {
+		events = append(events, n.Event+" "+n.Client)
+		checkEvent(t, n, n.Event, "warning")
+		checkEvent(t, gotHook[i], n.Event, "warning")
+		if gotHook[i].Message != n.Message {
+			t.Errorf("webhook %q, command %q", gotHook[i].Message, n.Message)
+		}
+	}
+	if strings.Join(events, ",") != "bot_challenged_client 203.0.113.7,bot_challenged_clients ,bot_challenged_requests ,bot_challenged_client 198.51.100.4" {
+		t.Fatalf("events %v", events)
+	}
+	if n := got[0]; n.Metric != "client" || n.Count != 3 || len(n.TopRules) != 1 || n.TopRules[0].Name != "challenge: automation" ||
+		!strings.HasPrefix(n.Message, "Client 203.0.113.7 was challenged or blocked by bot protection 3 times within ") ||
+		!strings.HasSuffix(n.Message, "(alert threshold: 3 per 4s). Causes: challenge: automation (3).") || n.env["PRISMWAF_CLIENT"] != "203.0.113.7" {
+		t.Errorf("client alert %+v", n)
+	}
+	if n := got[2]; n.Metric != "requests" || n.Count != 6 ||
+		n.Message != "Bot protection challenged or blocked 6 requests within less than a second (alert threshold: 6 per 4s). Top clients: 198.51.100.4 (3), 203.0.113.7 (3). Causes: block: browser (3), challenge: automation (3)." {
+		t.Errorf("requests alert %+v", n)
+	}
+	w.waitLog(t, "level=WARN", `msg="bot alert"`, "event=bot_challenged_client", "count=3")
+
+	// Resolved by a window without challenges or blocks.
+	got = cmd.wait(t, 6, 15*time.Second)
+	for _, n := range got[4:] {
+		checkEvent(t, n, "bot_alert_resolved", "info")
+	}
+	w.waitLog(t, "level=INFO", `msg="bot alert resolved"`, "metric=client")
 }

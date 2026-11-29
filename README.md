@@ -38,7 +38,8 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
   make HTTP libraries, crawlers and scrapers solve a proof-of-work
   challenge that browsers pass automatically, or a CAPTCHA (Turnstile,
   hCaptcha, reCAPTCHA); allow or block categories such as AI crawlers,
-  and let DNS-verified search engines through ([details](docs/bot-protection.md))
+  let DNS-verified search engines through, and alert when challenges or
+  blocks surge ([details](docs/bot-protection.md))
 - **Detection mode and audit log**: log instead of block while tuning;
   JSON Lines events with the matched rule and payload
   ([details](docs/audit-log.md))

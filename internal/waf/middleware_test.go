@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/bits"
@@ -398,6 +399,11 @@ func TestBotProtection(t *testing.T) {
 				t.Fatal(err)
 			}
 			tp, _ := ParseTrustedProxies("10.0.0.0/8")
+			alerts := &alertRecorder{}
+			monitor, err := alert.New(alert.Config{Kind: alert.KindBot, Requests: alert.Threshold{Count: 3, Window: time.Minute}, Notifier: alerts, Logger: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var buf bytes.Buffer
 			var scores, categories []string
 			h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +412,7 @@ func TestBotProtection(t *testing.T) {
 			}), Config{
 				Inspector:      mustInspector(t, 0),
 				Bot:            guard,
+				BotAlerts:      monitor,
 				Mode:           mode,
 				Audit:          audit.New(&buf),
 				TrustedProxies: tp,
@@ -440,6 +447,13 @@ func TestBotProtection(t *testing.T) {
 			events := decodeEvents(t, &buf)
 			if len(events) != 2 {
 				t.Fatalf("got %d events, want 2: %+v", len(events), events)
+			}
+			// Every challenged or blocked request counts towards the bot
+			// alerts, also the second challenge without an audit event,
+			// and also in ModeDetect; the browser does not.
+			if len(alerts.events) != 1 || alerts.events[0].Event != alert.EventBotRequests || alerts.events[0].Count != 3 ||
+				fmt.Sprint(alerts.events[0].TopRules) != "[{challenge: automation 2} {block: browser 1}]" {
+				t.Errorf("bot alerts = %+v", alerts.events)
 			}
 			action := func(a string) string { return map[Mode]string{ModeBlock: a, ModeDetect: "detect"}[mode] }
 			c, b := events[0], events[1]

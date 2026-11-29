@@ -1010,7 +1010,7 @@ the code was restored:
 
 ```sh
 go test ./internal/alert ./internal/notify ./internal/waf ./cmd/prismwaf
-go test -tags e2e -run 'TestRateLimitAlert' -v ./e2e/
+go test -tags e2e -run 'TestRateLimitAlert|TestBotAlerts' -v ./e2e/
 ```
 
 ### What is tested
@@ -1018,9 +1018,11 @@ go test -tags e2e -run 'TestRateLimitAlert' -v ./e2e/
 | Test | Checks |
 |------|--------|
 | `TestRateLimitAlerts` (E2E) | `-rate-limit 2/1m` with all three thresholds over 4-second windows, a webhook and a command; two clients behind a trusted proxy send 5 requests each and get `429` from the third. Alerts arrive in order at both targets: the first client at its third rejection, the number of clients at the second client's first, the requests at the sixth rejection, then the second client; with `metric`, `client`, `count`, `threshold`, `window`, `top_clients`, `top_rules`, the message and the `PRISMWAF_*` variables. A quiet window resolves the requests and clients alerts, single clients only in the log. No other notification follows. The startup log names the thresholds |
-| `TestRateLimitAlertFlags` (E2E) | `-alert-test` with a command and no threshold sends a `test` event and exits; alerts without rate limits, an invalid threshold, a target without a threshold and `-alert-notify-rate-limit` without a target are refused |
-| `internal/alert` (unit, fixed clock) | Each threshold: the alert as soon as it is reached, its message with the time since the first rejection, top 5 clients and rules (ties by name), no repetition while over the threshold in later windows, resolution by a whole window below it with its duration, total and peak, a new alert after that; a client alert per client, ended silently; at most 10,000 clients per window; invalid thresholds; alerts without a notifier |
+| `TestBotAlerts` (E2E) | `-bot-protection -bot-block-score 80` with all three `-alert-bot-*` thresholds over 4-second windows, a webhook and a command. A browser sends 3 requests (not counted), curl 3 (challenged) and a browser User-Agent without browser headers 3 (blocked). Alerts arrive in order at both targets: curl's client at its third challenge, the number of clients, the requests at the sixth, then the second client; with the causes `challenge: automation` and `block: browser`, the message and `PRISMWAF_CLIENT`. A quiet window resolves them with `bot_alert_resolved` |
+| `TestRateLimitAlertFlags` (E2E) | `-alert-test` with a command and no threshold sends a `test` event and exits; alerts without rate limits, an invalid threshold, a target without a threshold, `-alert-notify-rate-limit` without a target, `-alert-bot-*` without `-bot-protection` and an invalid bot threshold are refused |
+| `internal/alert` (unit, fixed clock) | Each threshold: the alert as soon as it is reached, its message with the time since the first rejection, top 5 clients and rules (ties by name), no repetition while over the threshold in later windows, resolution by a whole window below it with its duration, total and peak, a new alert after that; a client alert per client, ended silently; at most 10,000 clients per window; invalid thresholds; alerts without a notifier; the events, messages and log lines of bot alerts (`KindBot`); an invalid kind |
 | `TestRateLimit` in `internal/waf` (unit) | Every request over a rate limit is recorded, not only the first of an excess, in block and detect mode |
+| `TestBotProtection` in `internal/waf` (unit) | Every challenged or blocked request is recorded for the bot alerts, also the second challenge that has no audit event of its own, in block and detect mode; browsers are not |
 | `TestConfigValidate` in `cmd/prismwaf` (unit) | The option combinations above, invalid webhooks and formats |
 | `TestCommandEnvOfAlerts` in `internal/notify` (unit) | The `PRISMWAF_*` variables of alerts, and none of them for certificate events |
 

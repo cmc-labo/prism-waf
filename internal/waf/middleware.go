@@ -107,6 +107,10 @@ type Config struct {
 	// RateLimitAlerts, if set, is told of every request over a rate limit,
 	// also in ModeDetect, to alert when that happens too often.
 	RateLimitAlerts *alert.Monitor
+	// BotAlerts, if set, is told of every request that bot protection
+	// challenges or blocks, also in ModeDetect, to alert when that happens
+	// too often.
+	BotAlerts *alert.Monitor
 	// Abuse, if set, limits the failed attempts of each client at business
 	// flows such as logins and the distinct IDs it requests, after rate
 	// limiting. It does not apply to gRPC calls.
@@ -243,7 +247,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 					logRateLimitEvent(cfg, logger, r, d)
 				}
 				if cfg.RateLimitAlerts != nil {
-					cfg.RateLimitAlerts.RateLimited(d.Client, d.Rule.String())
+					cfg.RateLimitAlerts.Record(d.Client, d.Rule.String())
 				}
 				if !detect {
 					w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(d.RetryAfter)))
@@ -282,6 +286,9 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 			d := cfg.Bot.Check(r, clientIP, secure)
 			if d.First {
 				logBotEvent(cfg, logger, r, d)
+			}
+			if cfg.BotAlerts != nil && d.Action != bot.Allow {
+				cfg.BotAlerts.Record(d.Client, d.Action.String()+": "+d.Category)
 			}
 			if !detect {
 				switch {

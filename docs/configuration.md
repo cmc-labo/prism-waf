@@ -72,7 +72,7 @@ See [Audit log](audit-log.md#audit-log) and
 | `-alert-rate-limited-requests` | (none) | Alert when the rate limits reject this many requests of all clients together, as `N/WINDOW`, e.g. `1000/5m` |
 | `-alert-rate-limited-clients` | (none) | Alert when this many distinct clients exceed a rate limit, as `N/WINDOW`, e.g. `50/5m` (at most 10,000) |
 | `-alert-rate-limited-client` | (none) | Alert when the requests of one client are rejected this many times, as `N/WINDOW`, e.g. `300/5m` |
-| `-alert-webhook` | (none) | URL to `POST` rate limit alerts to; alerts are always logged |
+| `-alert-webhook` | (none) | URL to `POST` rate limit and [bot](bot-protection.md#alerts) alerts to; alerts are always logged |
 | `-alert-webhook-format` | `json` | `json`, `slack` (also Mattermost, Google Chat) or `discord` |
 | `-alert-command` | (none) | Shell command run for each alert, with the alert as JSON on stdin and in `PRISMWAF_*` variables |
 | `-alert-notify-rate-limit` | `10/1h` | Most alerts per window as `N/WINDOW`; the others are sent together in one digest when the window ends. `off` disables |
@@ -161,11 +161,17 @@ backends over h2c. See [API protection](api-protection.md).
 | `-bot-captcha-secret-file` | (none) | File with the secret key of the CAPTCHA |
 | `-bot-captcha-score` | `-bot-challenge-score` | Bot score from which the CAPTCHA is shown instead of the proof of work |
 | `-bot-captcha-min-score` | `0.5` | reCAPTCHA v3 score from which a client passes |
+| `-alert-bot-requests` | (none) | Alert when bot protection challenges or blocks this many requests of all clients together, as `N/WINDOW`, e.g. `500/5m` |
+| `-alert-bot-clients` | (none) | Alert when bot protection challenges or blocks this many distinct clients, as `N/WINDOW`, e.g. `100/5m` (at most 10,000) |
+| `-alert-bot-client` | (none) | Alert when the requests of one client are challenged or blocked this many times, as `N/WINDOW`, e.g. `200/5m` |
 
 `/robots.txt`, `/favicon.ico` and `/.well-known/*` are always exempt. See
 [Bot protection](bot-protection.md), including the
 [categories](bot-protection.md#categories) and its effect on
 [search engines](bot-protection.md#search-engines-and-link-previews).
+Bot alerts are sent to the `-alert-webhook` and `-alert-command` of the
+[rate limiting](#rate-limiting) options; see
+[Alerts](bot-protection.md#alerts).
 
 ## HTTPS
 

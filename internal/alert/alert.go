@@ -1,8 +1,8 @@
-// Package alert watches how often the rate limits are triggered and alerts
-// administrators when it exceeds a threshold: many rejected requests in
-// total, many clients over a limit, or one client over a limit again and
-// again. Alerts are logged and, with a Notifier, sent through a webhook or
-// a command.
+// Package alert watches how often a protection is triggered, such as the
+// rate limits or bot protection, and alerts administrators when it exceeds
+// a threshold: many rejected requests in total, many rejected clients, or
+// one client rejected again and again. Alerts are logged and, with a
+// Notifier, sent through a webhook or a command.
 package alert
 
 import (
@@ -20,13 +20,74 @@ import (
 	"github.com/cmc-labo/prism-waf/internal/notify"
 )
 
-// Events of alerts.
+// Events of rate limit alerts.
 const (
 	EventRequests = "rate_limited_requests"
 	EventClients  = "rate_limited_clients"
 	EventClient   = "rate_limited_client"
 	EventResolved = "rate_limit_alert_resolved"
 )
+
+// Events of bot protection alerts.
+const (
+	EventBotRequests = "bot_challenged_requests"
+	EventBotClients  = "bot_challenged_clients"
+	EventBotClient   = "bot_challenged_client"
+	EventBotResolved = "bot_alert_resolved"
+)
+
+// Kind is the protection that a Monitor watches.
+type Kind int
+
+const (
+	// KindRateLimit watches the requests that the rate limits reject. It is
+	// the default.
+	KindRateLimit Kind = iota
+	// KindBot watches the requests that bot protection challenges or
+	// blocks.
+	KindBot
+)
+
+// texts are the event names and messages of a Kind. The messages take the
+// arguments in the order of the comments.
+type texts struct {
+	requests, clients, client, resolved string // events
+	alertLog, resolvedLog               string // operational log messages
+	rules                               string // label of the rule counts
+	// count, within, threshold
+	requestsAlert string
+	// count, within, threshold
+	clientsAlert string
+	// client, count, within, threshold
+	clientAlert string
+	// threshold, after, total, peak
+	requestsResolved string
+	// threshold, after, peak
+	clientsResolved string
+}
+
+var kindTexts = map[Kind]texts{
+	KindRateLimit: {
+		requests: EventRequests, clients: EventClients, client: EventClient, resolved: EventResolved,
+		alertLog: "rate limit alert", resolvedLog: "rate limit alert resolved",
+		rules:            "Rules",
+		requestsAlert:    "Rate limits rejected %d requests within %s (alert threshold: %s).",
+		clientsAlert:     "%d clients were rate limited within %s (alert threshold: %s).",
+		clientAlert:      "Client %s was rate limited %d times within %s (alert threshold: %s).",
+		requestsResolved: "Rate-limited requests are below the alert threshold (%s) again after %s: %d requests rejected in total, at most %d per window.",
+		clientsResolved:  "Rate-limited clients are below the alert threshold (%s) again after %s: at most %d clients per window.",
+	},
+	KindBot: {
+		requests: EventBotRequests, clients: EventBotClients, client: EventBotClient, resolved: EventBotResolved,
+		alertLog: "bot alert", resolvedLog: "bot alert resolved",
+		rules:            "Causes",
+		requestsAlert:    "Bot protection challenged or blocked %d requests within %s (alert threshold: %s).",
+		clientsAlert:     "%d clients were challenged or blocked by bot protection within %s (alert threshold: %s).",
+		clientAlert:      "Client %s was challenged or blocked by bot protection %d times within %s (alert threshold: %s).",
+		requestsResolved: "Requests challenged or blocked by bot protection are below the alert threshold (%s) again after %s: %d requests in total, at most %d per window.",
+		clientsResolved:  "Clients challenged or blocked by bot protection are below the alert threshold (%s) again after %s: at most %d clients per window.",
+	},
+}
 
 // Metrics, in Event.Metric.
 const (
@@ -63,7 +124,10 @@ type Notifier interface {
 
 // Config configures a Monitor. At least one threshold is required.
 type Config struct {
-	// Requests alerts when the rate limits reject this many requests of
+	// Kind is the protection whose rejections are counted; it names the
+	// events and words the messages. The zero value is KindRateLimit.
+	Kind Kind
+	// Requests alerts when the protection rejects this many requests of
 	// all clients together in a window.
 	Requests Threshold
 	// Clients alerts when this many distinct clients are rejected in a
@@ -78,9 +142,10 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// Monitor counts the requests that the rate limits reject. It is safe for
+// Monitor counts the requests that a protection rejects. It is safe for
 // concurrent use.
 type Monitor struct {
+	texts    texts
 	notifier Notifier
 	logger   *slog.Logger
 	now      func() time.Time
@@ -133,6 +198,7 @@ func (t *tally) add(client netip.Prefix, rule string, now time.Time) *clientTall
 
 // meter alerts on a total of a window: requests or distinct clients.
 type meter struct {
+	texts     *texts
 	threshold Threshold
 	metric    string
 	tally     tally
@@ -152,6 +218,7 @@ func (m *meter) value() int {
 
 // clientMeter alerts on single clients.
 type clientMeter struct {
+	texts     *texts
 	threshold Threshold
 	tally     tally
 	firing    map[netip.Prefix]bool
@@ -170,21 +237,26 @@ func New(cfg Config) (*Monitor, error) {
 	if !cfg.Requests.enabled() && !cfg.Clients.enabled() && !cfg.Client.enabled() {
 		return nil, errors.New("alert: at least one threshold is required")
 	}
-	m := &Monitor{notifier: cfg.Notifier, logger: cfg.Logger, now: time.Now}
+	t, ok := kindTexts[cfg.Kind]
+	if !ok {
+		return nil, fmt.Errorf("alert: invalid kind %d", cfg.Kind)
+	}
+	m := &Monitor{texts: t, notifier: cfg.Notifier, logger: cfg.Logger, now: time.Now}
 	if m.logger == nil {
 		m.logger = slog.Default()
 	}
 	now := m.now()
-	m.requests = meter{threshold: cfg.Requests, metric: MetricRequests, tally: newTally(now)}
-	m.clients = meter{threshold: cfg.Clients, metric: MetricClients, tally: newTally(now)}
-	m.client = clientMeter{threshold: cfg.Client, tally: newTally(now), firing: map[netip.Prefix]bool{}}
+	m.requests = meter{texts: &m.texts, threshold: cfg.Requests, metric: MetricRequests, tally: newTally(now)}
+	m.clients = meter{texts: &m.texts, threshold: cfg.Clients, metric: MetricClients, tally: newTally(now)}
+	m.client = clientMeter{texts: &m.texts, threshold: cfg.Client, tally: newTally(now), firing: map[netip.Prefix]bool{}}
 	return m, nil
 }
 
-// RateLimited records a request that a rate limit rejected, or would have
-// rejected in detect mode: client is the address or network the limit
-// counts, rule the exceeded rule.
-func (m *Monitor) RateLimited(client netip.Prefix, rule string) {
+// Record records a request that the protection rejected, or would have
+// rejected in detect mode: client is the address or network that the
+// protection counts, rule why it was rejected, such as the exceeded rate
+// limit or the action and bot category.
+func (m *Monitor) Record(client netip.Prefix, rule string) {
 	var events []notify.Event
 	m.mu.Lock()
 	now := m.now()
@@ -255,7 +327,7 @@ func (m *Monitor) roll(now time.Time, events *[]notify.Event) {
 		for client := range cm.firing {
 			if c := cm.tally.clients[client]; c == nil || c.count < cm.threshold.Count {
 				delete(cm.firing, client)
-				m.logger.Info("rate limit alert resolved", "metric", MetricClient, "client", formatClient(client), "threshold", cm.threshold.String())
+				m.logger.Info(m.texts.resolvedLog, "metric", MetricClient, "client", formatClient(client), "threshold", cm.threshold.String())
 			}
 		}
 		cm.tally = newTally(now)
@@ -269,10 +341,10 @@ func (m *Monitor) send(events []notify.Event) {
 			args = append(args, "client", e.Client)
 		}
 		args = append(args, "count", e.Count, "threshold", e.Threshold, "window", e.Window)
-		if e.Event == EventResolved {
-			m.logger.Info("rate limit alert resolved", append(args, "message", e.Message)...)
+		if e.Event == m.texts.resolved {
+			m.logger.Info(m.texts.resolvedLog, append(args, "message", e.Message)...)
 		} else {
-			m.logger.Warn("rate limit alert", append(args, "message", e.Message)...)
+			m.logger.Warn(m.texts.alertLog, append(args, "message", e.Message)...)
 		}
 		if m.notifier != nil {
 			m.notifier.Notify(e)
@@ -294,13 +366,13 @@ func (mt *meter) alert(now time.Time) notify.Event {
 	}
 	elapsed := within(now.Sub(t.first))
 	if mt.metric == MetricClients {
-		e.Event = EventClients
-		e.Message = fmt.Sprintf("%d clients were rate limited within %s (alert threshold: %s).", e.Count, elapsed, mt.threshold)
+		e.Event = mt.texts.clients
+		e.Message = fmt.Sprintf(mt.texts.clientsAlert, e.Count, elapsed, mt.threshold)
 	} else {
-		e.Event = EventRequests
-		e.Message = fmt.Sprintf("Rate limits rejected %d requests within %s (alert threshold: %s).", e.Count, elapsed, mt.threshold)
+		e.Event = mt.texts.requests
+		e.Message = fmt.Sprintf(mt.texts.requestsAlert, e.Count, elapsed, mt.threshold)
 	}
-	e.Message += describe(e.TopClients, e.TopRules, t.overflow)
+	e.Message += describe(e.TopClients, mt.texts.rules, e.TopRules, t.overflow)
 	return e
 }
 
@@ -310,7 +382,7 @@ func (mt *meter) alert(now time.Time) notify.Event {
 func (mt *meter) resolved(now time.Time) notify.Event {
 	e := notify.Event{
 		Time:      now.UTC(),
-		Event:     EventResolved,
+		Event:     mt.texts.resolved,
 		Severity:  notify.SeverityInfo,
 		Metric:    mt.metric,
 		Threshold: mt.threshold.Count,
@@ -319,12 +391,10 @@ func (mt *meter) resolved(now time.Time) notify.Event {
 	after := now.Sub(mt.since).Round(time.Second)
 	if mt.metric == MetricClients {
 		e.Count = mt.peak
-		e.Message = fmt.Sprintf("Rate-limited clients are below the alert threshold (%s) again after %s: at most %d clients per window.",
-			mt.threshold, after, mt.peak)
+		e.Message = fmt.Sprintf(mt.texts.clientsResolved, mt.threshold, after, mt.peak)
 	} else {
 		e.Count = mt.total
-		e.Message = fmt.Sprintf("Rate-limited requests are below the alert threshold (%s) again after %s: %d requests rejected in total, at most %d per window.",
-			mt.threshold, after, mt.total, mt.peak)
+		e.Message = fmt.Sprintf(mt.texts.requestsResolved, mt.threshold, after, mt.total, mt.peak)
 	}
 	return e
 }
@@ -332,7 +402,7 @@ func (mt *meter) resolved(now time.Time) notify.Event {
 func (cm *clientMeter) alert(client netip.Prefix, c *clientTally, now time.Time) notify.Event {
 	e := notify.Event{
 		Time:      now.UTC(),
-		Event:     EventClient,
+		Event:     cm.texts.client,
 		Severity:  notify.SeverityWarning,
 		Metric:    MetricClient,
 		Client:    formatClient(client),
@@ -341,8 +411,8 @@ func (cm *clientMeter) alert(client netip.Prefix, c *clientTally, now time.Time)
 		Window:    cm.threshold.Window.String(),
 		TopRules:  top(c.rules),
 	}
-	e.Message = fmt.Sprintf("Client %s was rate limited %d times within %s (alert threshold: %s).",
-		e.Client, e.Count, within(now.Sub(c.first)), cm.threshold) + describe(nil, e.TopRules, false)
+	e.Message = fmt.Sprintf(cm.texts.clientAlert, e.Client, e.Count, within(now.Sub(c.first)), cm.threshold) +
+		describe(nil, cm.texts.rules, e.TopRules, false)
 	return e
 }
 
@@ -354,8 +424,9 @@ func within(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
-// describe lists the top clients and rules for a message.
-func describe(clients, rules []notify.Count, overflow bool) string {
+// describe lists the top clients and rules for a message; rulesLabel
+// names the rules.
+func describe(clients []notify.Count, rulesLabel string, rules []notify.Count, overflow bool) string {
 	var b strings.Builder
 	list := func(label string, cs []notify.Count) {
 		if len(cs) == 0 {
@@ -374,7 +445,7 @@ func describe(clients, rules []notify.Count, overflow bool) string {
 	if overflow {
 		fmt.Fprintf(&b, " More than %d clients; only the first are counted individually.", MaxClients)
 	}
-	list("Rules", rules)
+	list(rulesLabel, rules)
 	return b.String()
 }
 

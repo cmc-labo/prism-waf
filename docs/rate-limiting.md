@@ -306,7 +306,8 @@ level=INFO msg="rate limit alert resolved" event=rate_limit_alert_resolved metri
 level=INFO msg="rate limit alert resolved" metric=client client=203.0.113.7 threshold="300 per 5m0s"
 ```
 
-With `-alert-webhook` or `-alert-command`, they are also sent there. The
+With `-alert-webhook` or `-alert-command`, they are also sent there,
+together with the [bot protection alerts](bot-protection.md#alerts). The
 webhook formats, the command's input, retries and the handling of
 secrets are the same as for
 [certificate notifications](acme.md#webhooks); check the setup with

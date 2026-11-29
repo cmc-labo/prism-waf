@@ -71,14 +71,14 @@ func ip(s string) netip.Prefix {
 func TestRequests(t *testing.T) {
 	m, rec, now, logs := newTestMonitor(t, Config{Requests: Threshold{10, 5 * time.Minute}})
 	for i := range 9 {
-		m.RateLimited(ip("203.0.113.7"), "POST /login=5/1m")
+		m.Record(ip("203.0.113.7"), "POST /login=5/1m")
 		if i%3 == 0 {
-			m.RateLimited(ip("198.51.100.4"), "300/1m")
+			m.Record(ip("198.51.100.4"), "300/1m")
 		}
 	}
 	// 12 rejected requests; the 10th fired the alert.
 	*now = now.Add(2 * time.Minute)
-	m.RateLimited(ip("2001:db8::1"), "300/1m")
+	m.Record(ip("2001:db8::1"), "300/1m")
 	got := rec.take()
 	if names(got) != "rate_limited_requests " {
 		t.Fatalf("events %s", names(got))
@@ -95,7 +95,7 @@ func TestRequests(t *testing.T) {
 	// Still over the threshold in the next window: no new alert.
 	*now = now.Add(3 * time.Minute)
 	for range 10 {
-		m.RateLimited(ip("203.0.113.7"), "300/1m")
+		m.Record(ip("203.0.113.7"), "300/1m")
 	}
 	m.tick()
 	if got := rec.take(); got != nil {
@@ -103,7 +103,7 @@ func TestRequests(t *testing.T) {
 	}
 	// A window below the threshold resolves it.
 	*now = now.Add(5 * time.Minute)
-	m.RateLimited(ip("203.0.113.7"), "300/1m")
+	m.Record(ip("203.0.113.7"), "300/1m")
 	m.tick()
 	if got := rec.take(); got != nil {
 		t.Errorf("resolved early: %s", names(got))
@@ -122,7 +122,7 @@ func TestRequests(t *testing.T) {
 	// rejected request, not from the start of the window.
 	*now = now.Add(20 * time.Second)
 	for range 10 {
-		m.RateLimited(ip("203.0.113.7"), "300/1m")
+		m.Record(ip("203.0.113.7"), "300/1m")
 	}
 	got = rec.take()
 	if names(got) != "rate_limited_requests " || !strings.HasPrefix(got[0].Message, "Rate limits rejected 10 requests within less than a second ") {
@@ -133,14 +133,14 @@ func TestRequests(t *testing.T) {
 func TestClients(t *testing.T) {
 	m, rec, now, _ := newTestMonitor(t, Config{Clients: Threshold{3, time.Minute}})
 	for range 5 {
-		m.RateLimited(ip("203.0.113.1"), "300/1m")
-		m.RateLimited(ip("203.0.113.2"), "300/1m")
+		m.Record(ip("203.0.113.1"), "300/1m")
+		m.Record(ip("203.0.113.2"), "300/1m")
 	}
 	if got := rec.take(); got != nil {
 		t.Fatalf("alerted for 2 clients: %s", names(got))
 	}
 	*now = now.Add(30 * time.Second)
-	m.RateLimited(ip("2001:db8:1:2::3"), "/api/*=100/1m")
+	m.Record(ip("2001:db8:1:2::3"), "/api/*=100/1m")
 	got := rec.take()
 	if names(got) != "rate_limited_clients " {
 		t.Fatalf("events %s", names(got))
@@ -162,15 +162,15 @@ func TestClients(t *testing.T) {
 func TestClient(t *testing.T) {
 	m, rec, now, logs := newTestMonitor(t, Config{Client: Threshold{5, time.Minute}})
 	for range 4 {
-		m.RateLimited(ip("203.0.113.7"), "POST /login=5/1m")
-		m.RateLimited(ip("198.51.100.4"), "300/1m")
+		m.Record(ip("203.0.113.7"), "POST /login=5/1m")
+		m.Record(ip("198.51.100.4"), "300/1m")
 	}
 	if got := rec.take(); got != nil {
 		t.Fatalf("alerted below the threshold: %s", names(got))
 	}
 	*now = now.Add(10 * time.Second)
-	m.RateLimited(ip("203.0.113.7"), "300/1m")
-	m.RateLimited(ip("203.0.113.7"), "300/1m") // already alerted
+	m.Record(ip("203.0.113.7"), "300/1m")
+	m.Record(ip("203.0.113.7"), "300/1m") // already alerted
 	got := rec.take()
 	if names(got) != "rate_limited_client 203.0.113.7" {
 		t.Fatalf("events %s", names(got))
@@ -183,8 +183,8 @@ func TestClient(t *testing.T) {
 	// another client gets one.
 	*now = now.Add(time.Minute)
 	for range 5 {
-		m.RateLimited(ip("203.0.113.7"), "300/1m")
-		m.RateLimited(ip("198.51.100.4"), "300/1m")
+		m.Record(ip("203.0.113.7"), "300/1m")
+		m.Record(ip("198.51.100.4"), "300/1m")
 	}
 	if got := names(rec.take()); got != "rate_limited_client 198.51.100.4" {
 		t.Errorf("events %s", got)
@@ -202,7 +202,7 @@ func TestClient(t *testing.T) {
 		t.Errorf("log:\n%s", logs)
 	}
 	for range 5 {
-		m.RateLimited(ip("203.0.113.7"), "300/1m")
+		m.Record(ip("203.0.113.7"), "300/1m")
 	}
 	if got := names(rec.take()); got != "rate_limited_client 203.0.113.7" {
 		t.Errorf("events %s", got)
@@ -212,7 +212,7 @@ func TestClient(t *testing.T) {
 func TestTopIsLimited(t *testing.T) {
 	m, rec, _, _ := newTestMonitor(t, Config{Requests: Threshold{100, time.Minute}})
 	for i := range 100 {
-		m.RateLimited(ip(fmt.Sprintf("192.0.2.%d", i%20)), fmt.Sprintf("/p%d=1/1m", i%7))
+		m.Record(ip(fmt.Sprintf("192.0.2.%d", i%20)), fmt.Sprintf("/p%d=1/1m", i%7))
 	}
 	got := rec.take()
 	if len(got) != 1 || len(got[0].TopClients) != topN || len(got[0].TopRules) != topN || got[0].TopRules[0] != (notify.Count{Name: "/p0=1/1m", Count: 15}) {
@@ -223,7 +223,7 @@ func TestTopIsLimited(t *testing.T) {
 func TestMaxClients(t *testing.T) {
 	m, rec, _, _ := newTestMonitor(t, Config{Requests: Threshold{MaxClients + 10, time.Minute}})
 	for i := range MaxClients + 10 {
-		m.RateLimited(ip(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}).String()), "300/1m")
+		m.Record(ip(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}).String()), "300/1m")
 	}
 	got := rec.take()
 	if len(got) != 1 || len(m.requests.tally.clients) != MaxClients ||
@@ -248,7 +248,7 @@ func TestNew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.RateLimited(ip("192.0.2.1"), "300/1m")
+	m.Record(ip("192.0.2.1"), "300/1m")
 }
 
 // BenchmarkRateLimited measures the cost per rejected request during a
@@ -267,7 +267,64 @@ func BenchmarkRateLimited(b *testing.B) {
 		i := 0
 		for pb.Next() {
 			i++
-			m.RateLimited(netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), 32), "300/1m")
+			m.Record(netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), 32), "300/1m")
 		}
 	})
+}
+
+func TestBotKind(t *testing.T) {
+	m, rec, now, logs := newTestMonitor(t, Config{
+		Kind:     KindBot,
+		Requests: Threshold{Count: 3, Window: time.Minute},
+		Clients:  Threshold{Count: 2, Window: time.Minute},
+		Client:   Threshold{Count: 2, Window: time.Minute},
+	})
+	m.Record(ip("203.0.113.7"), "challenge: automation")
+	m.Record(ip("203.0.113.7"), "challenge: automation")
+	m.Record(ip("198.51.100.4"), "block: scanner")
+
+	got := rec.take()
+	if want := "bot_challenged_client 203.0.113.7,bot_challenged_requests ,bot_challenged_clients "; names(got) != want {
+		t.Fatalf("events = %q, want %q", names(got), want)
+	}
+	for i, want := range []string{
+		"Client 203.0.113.7 was challenged or blocked by bot protection 2 times within less than a second (alert threshold: 2 per 1m0s). Causes: challenge: automation (2).",
+		"Bot protection challenged or blocked 3 requests within less than a second (alert threshold: 3 per 1m0s). Top clients: 203.0.113.7 (2), 198.51.100.4 (1). Causes: challenge: automation (2), block: scanner (1).",
+		"2 clients were challenged or blocked by bot protection within less than a second (alert threshold: 2 per 1m0s). Top clients: 203.0.113.7 (2), 198.51.100.4 (1). Causes: challenge: automation (2), block: scanner (1).",
+	} {
+		if got[i].Message != want {
+			t.Errorf("message %d = %q, want %q", i, got[i].Message, want)
+		}
+	}
+	if !strings.Contains(logs.String(), `msg="bot alert" event=bot_challenged_requests`) {
+		t.Errorf("log does not have the bot alert:\n%s", logs)
+	}
+
+	// The window of the alerts ends, then a whole quiet window resolves
+	// them.
+	for range 2 {
+		*now = now.Add(time.Minute)
+		m.tick()
+	}
+	got = rec.take()
+	if want := "bot_alert_resolved ,bot_alert_resolved "; names(got) != want {
+		t.Fatalf("events = %q, want %q", names(got), want)
+	}
+	for i, want := range []string{
+		"Requests challenged or blocked by bot protection are below the alert threshold (3 per 1m0s) again after 2m0s: 3 requests in total, at most 3 per window.",
+		"Clients challenged or blocked by bot protection are below the alert threshold (2 per 1m0s) again after 2m0s: at most 2 clients per window.",
+	} {
+		if got[i].Message != want {
+			t.Errorf("resolved message %d = %q, want %q", i, got[i].Message, want)
+		}
+	}
+	if !strings.Contains(logs.String(), `msg="bot alert resolved" metric=client client=203.0.113.7`) {
+		t.Errorf("log does not have the resolved client:\n%s", logs)
+	}
+}
+
+func TestInvalidKind(t *testing.T) {
+	if _, err := New(Config{Kind: 7, Requests: Threshold{Count: 1, Window: time.Minute}}); err == nil {
+		t.Error("New accepted an invalid kind")
+	}
 }

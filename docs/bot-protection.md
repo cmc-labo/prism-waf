@@ -471,6 +471,65 @@ jq -r 'select(.reason == "bot") | .request.headers["User-Agent"]' audit.log | so
 In detection mode (`-mode detect`), nothing is challenged or blocked;
 requests are forwarded and logged with `"action": "detect"`.
 
+## Alerts
+
+The audit log shows what bot protection did, but nobody reads it while a
+scraper or a botnet is at work. PrismWAF can count the challenged and
+blocked requests as they happen and alert administrators when that exceeds
+a threshold:
+
+```sh
+prismwaf -backend http://127.0.0.1:3000 -bot-protection \
+  -alert-bot-requests 500/5m \
+  -alert-bot-clients 100/5m \
+  -alert-bot-client 200/5m \
+  -alert-webhook https://hooks.slack.com/services/T000/B000/XXXX \
+  -alert-webhook-format slack
+```
+
+```
+[PrismWAF waf1] WARNING: Client 203.0.113.7 was challenged or blocked by bot protection 200 times within 2m5s (alert threshold: 200 per 5m0s). Causes: challenge: automation (200).
+[PrismWAF waf1] WARNING: 100 clients were challenged or blocked by bot protection within 3m40s (alert threshold: 100 per 5m0s). Top clients: 198.51.100.23 (61), 2001:db8:4:2::/64 (40), 203.0.113.7 (38), 192.0.2.80 (12), 192.0.2.81 (7). Causes: challenge: unknown (310), block: ai_crawler (95).
+[PrismWAF waf1] INFO: Clients challenged or blocked by bot protection are below the alert threshold (100 per 5m0s) again after 20m0s: at most 182 clients per window.
+```
+
+| Option | Counts | Typical cause |
+|--------|--------|---------------|
+| `-alert-bot-requests` | Challenged or blocked requests of all clients together | A scraping or credential stuffing campaign, or a change that makes real browsers look automated (e.g. a new browser version, a proxy that strips headers) |
+| `-alert-bot-clients` | Distinct clients (IPv6: `/64` networks) that were challenged or blocked | A distributed bot network, where each address sends few requests |
+| `-alert-bot-client` | Challenged or blocked requests of a single client | One persistent scraper or tool that keeps getting the challenge without solving it; the alert names its IP |
+
+Every challenged or blocked request counts, not only those with an audit
+event, so the counts are real request numbers. A client that solves the
+challenge stops counting, as its requests are let through. In detection
+mode, the requests that would have been challenged or blocked count, so
+thresholds can be tuned before enforcing bot protection. Requests to
+exempt paths, and from exempt clients, allowed categories and verified bots
+are let through and do not count; verified bots in a blocked category do.
+
+The causes in an alert are the action and the [category](#categories),
+e.g. `challenge: automation` or `block: ai_crawler`, with how many
+requests each had.
+
+Bot alerts work like the [rate limit alerts](rate-limiting.md#alerts):
+they are alerted as soon as a threshold is reached, resolved by a whole
+window below it, always logged (`msg="bot alert"`, `msg="bot alert
+resolved"`), and sent to `-alert-webhook` and `-alert-command`, which they
+share with the rate limit alerts, as does `-alert-notify-rate-limit`. The
+fields of the `json` format and of a command's input are the same, with
+`top_rules` holding the causes.
+
+| Event | Severity | When |
+|-------|----------|------|
+| `bot_challenged_requests` | `warning` | `-alert-bot-requests` was reached |
+| `bot_challenged_clients` | `warning` | `-alert-bot-clients` was reached |
+| `bot_challenged_client` | `warning` | A client reached `-alert-bot-client` |
+| `bot_alert_resolved` | `info` | A window below the requests or clients threshold after its alert |
+
+To pick thresholds, run with `-mode detect` for a few days and count the
+challenges per window, e.g. with the `jq` commands above, and set the
+thresholds well above a normal day.
+
 ## Use cases
 
 ### Keep AI crawlers and scrapers away from content

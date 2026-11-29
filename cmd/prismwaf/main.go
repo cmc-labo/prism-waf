@@ -119,9 +119,12 @@ func main() {
 	flag.StringVar(&cfg.alertRequests, "alert-rate-limited-requests", "", `alert when the rate limits reject this many requests of all clients together, as N/WINDOW, e.g. "1000/5m"`)
 	flag.StringVar(&cfg.alertClients, "alert-rate-limited-clients", "", `alert when this many distinct clients exceed a rate limit, as N/WINDOW, e.g. "50/5m"`)
 	flag.StringVar(&cfg.alertClient, "alert-rate-limited-client", "", `alert when the requests of one client are rejected by the rate limits this many times, as N/WINDOW, e.g. "300/5m"`)
-	flag.StringVar(&cfg.alertWebhook, "alert-webhook", "", "URL to POST rate limit alerts to; alerts are always logged")
+	flag.StringVar(&cfg.alertBotRequests, "alert-bot-requests", "", `alert when bot protection challenges or blocks this many requests of all clients together, as N/WINDOW, e.g. "500/5m"`)
+	flag.StringVar(&cfg.alertBotClients, "alert-bot-clients", "", `alert when bot protection challenges or blocks this many distinct clients, as N/WINDOW, e.g. "100/5m"`)
+	flag.StringVar(&cfg.alertBotClient, "alert-bot-client", "", `alert when bot protection challenges or blocks the requests of one client this many times, as N/WINDOW, e.g. "200/5m"`)
+	flag.StringVar(&cfg.alertWebhook, "alert-webhook", "", "URL to POST rate limit and bot alerts to; alerts are always logged")
 	flag.StringVar(&cfg.alertFormat, "alert-webhook-format", notify.FormatJSON, `payload of -alert-webhook: "json", "slack" (also Mattermost, Google Chat) or "discord"`)
-	flag.StringVar(&cfg.alertCommand, "alert-command", "", "shell command to run for each rate limit alert; the alert is passed as JSON on stdin and in PRISMWAF_* variables")
+	flag.StringVar(&cfg.alertCommand, "alert-command", "", "shell command to run for each rate limit or bot alert; the alert is passed as JSON on stdin and in PRISMWAF_* variables")
 	flag.StringVar(&cfg.alertNotifyRateLimit, "alert-notify-rate-limit", defaultNotifyRateLimit, `most alerts sent per window as N/WINDOW; the others are sent together when the window ends. "off" disables`)
 	flag.BoolVar(&cfg.alertTest, "alert-test", false, "send a test alert to -alert-webhook and -alert-command and exit")
 	flag.StringVar(&cfg.httpRedirect, "http-redirect", "", `address of a plain HTTP listener that redirects to HTTPS, e.g. ":80"; also answers ACME HTTP-01 challenges (requires HTTPS)`)
@@ -233,6 +236,9 @@ type config struct {
 	alertRequests        string
 	alertClients         string
 	alertClient          string
+	alertBotRequests     string
+	alertBotClients      string
+	alertBotClient       string
 	alertWebhook         string
 	alertFormat          string
 	alertCommand         string
@@ -504,23 +510,38 @@ func (c config) alertEnabled() bool {
 	return c.alertRequests != "" || c.alertClients != "" || c.alertClient != ""
 }
 
+func (c config) botAlertEnabled() bool {
+	return c.alertBotRequests != "" || c.alertBotClients != "" || c.alertBotClient != ""
+}
+
 func (c config) alertNotifyEnabled() bool { return c.alertWebhook != "" || c.alertCommand != "" }
 
-// alertNotifier returns the notifier for rate limit alerts.
+// alertNotifier returns the notifier for rate limit and bot alerts.
 func (c config) alertNotifier(logger *slog.Logger) (*notify.Notifier, error) {
 	return newNotifier(c.alertWebhook, c.alertFormat, c.alertCommand, c.alertNotifyRateLimit, "-alert-notify-rate-limit", logger)
 }
 
 // alertConfig parses the -alert-rate-limited-* thresholds.
 func (c config) alertConfig() (alert.Config, error) {
-	var ac alert.Config
+	return parseAlertConfig(alert.KindRateLimit, "-alert-rate-limited-", c.alertRequests, c.alertClients, c.alertClient)
+}
+
+// botAlertConfig parses the -alert-bot-* thresholds.
+func (c config) botAlertConfig() (alert.Config, error) {
+	return parseAlertConfig(alert.KindBot, "-alert-bot-", c.alertBotRequests, c.alertBotClients, c.alertBotClient)
+}
+
+// parseAlertConfig parses the thresholds of the flags that start with
+// prefix.
+func parseAlertConfig(kind alert.Kind, prefix, requests, clients, client string) (alert.Config, error) {
+	ac := alert.Config{Kind: kind}
 	for _, t := range []struct {
 		flag, value string
 		threshold   *alert.Threshold
 	}{
-		{"-alert-rate-limited-requests", c.alertRequests, &ac.Requests},
-		{"-alert-rate-limited-clients", c.alertClients, &ac.Clients},
-		{"-alert-rate-limited-client", c.alertClient, &ac.Client},
+		{prefix + "requests", requests, &ac.Requests},
+		{prefix + "clients", clients, &ac.Clients},
+		{prefix + "client", client, &ac.Client},
 	} {
 		if t.value == "" {
 			continue
@@ -532,7 +553,7 @@ func (c config) alertConfig() (alert.Config, error) {
 		*t.threshold = alert.Threshold{Count: n, Window: window}
 	}
 	if ac.Clients.Count > alert.MaxClients {
-		return ac, fmt.Errorf("invalid -alert-rate-limited-clients: at most %d clients", alert.MaxClients)
+		return ac, fmt.Errorf("invalid %sclients: at most %d clients", prefix, alert.MaxClients)
 	}
 	return ac, nil
 }
@@ -691,8 +712,16 @@ func (c config) validate() error {
 			return err
 		}
 	}
-	if c.alertNotifyEnabled() && !c.alertEnabled() && !c.alertTest {
-		return errors.New("-alert-webhook and -alert-command require an -alert-rate-limited-* threshold")
+	if c.botAlertEnabled() {
+		if !c.botProtection {
+			return errors.New("-alert-bot-* options require -bot-protection")
+		}
+		if _, err := c.botAlertConfig(); err != nil {
+			return err
+		}
+	}
+	if c.alertNotifyEnabled() && !c.alertEnabled() && !c.botAlertEnabled() && !c.alertTest {
+		return errors.New("-alert-webhook and -alert-command require an -alert-rate-limited-* or -alert-bot-* threshold")
 	}
 	if c.alertWebhook == "" && slices.Contains(c.setFlags, "alert-webhook-format") {
 		return errors.New("-alert-webhook-format requires -alert-webhook")
@@ -759,7 +788,7 @@ func run(cfg config, logger *slog.Logger) error {
 			}
 		}
 		if cfg.alertTest {
-			if err := sendTestNotification(alertNotifier, "", "Test alert: PrismWAF will alert here when the rate limits are triggered more often than the -alert-rate-limited-* thresholds.", logger); err != nil {
+			if err := sendTestNotification(alertNotifier, "", "Test alert: PrismWAF will alert here when the rate limits or bot protection are triggered more often than the -alert-rate-limited-* and -alert-bot-* thresholds.", logger); err != nil {
 				return err
 			}
 		}
@@ -892,6 +921,21 @@ func run(cfg config, logger *slog.Logger) error {
 			return err
 		}
 	}
+	var botAlerts *alert.Monitor
+	if cfg.botAlertEnabled() {
+		ac, err := cfg.botAlertConfig()
+		if err != nil {
+			return err
+		}
+		ac.Logger = logger
+		if alertNotifier != nil {
+			// Not a typed nil in the interface.
+			ac.Notifier = alertNotifier
+		}
+		if botAlerts, err = alert.New(ac); err != nil {
+			return err
+		}
+	}
 	var abuseGuard *abuse.Guard
 	if cfg.abuseEnabled() {
 		ac, err := cfg.abuseConfig()
@@ -967,6 +1011,7 @@ func run(cfg config, logger *slog.Logger) error {
 		GRPC:            grpc.New(grpcConfig),
 		RateLimiter:     limiter,
 		RateLimitAlerts: alerts,
+		BotAlerts:       botAlerts,
 		Abuse:           abuseGuard,
 		Bans:            bans,
 		Concurrency:     concurrency,
@@ -1181,6 +1226,13 @@ func run(cfg config, logger *slog.Logger) error {
 		}
 		logger.Info("rate limit alerts enabled", args...)
 	}
+	if botAlerts != nil {
+		args := []any{"requests", cmp.Or(cfg.alertBotRequests, "off"), "clients", cmp.Or(cfg.alertBotClients, "off"), "client", cmp.Or(cfg.alertBotClient, "off")}
+		if alertNotifier != nil {
+			args = append(args, "targets", alertNotifier.Targets(), "rate_limit", cmp.Or(cfg.alertNotifyRateLimit, "off"))
+		}
+		logger.Info("bot alerts enabled", args...)
+	}
 	if cfg.hsts.MaxAge > 0 {
 		logger.Info("HSTS enabled", "header", cfg.hsts.Header())
 	}
@@ -1247,6 +1299,9 @@ func run(cfg config, logger *slog.Logger) error {
 	}
 	if alertNotifier != nil {
 		go alertNotifier.Run(ctx)
+	}
+	if botAlerts != nil {
+		go botAlerts.Run(ctx)
 	}
 	if alerts != nil {
 		go alerts.Run(ctx)
