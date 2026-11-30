@@ -593,6 +593,72 @@ tests, and the code was restored:
 - `geoipupdate` itself, and a file replaced in place (not renamed) while
   prismwaf reads it; the unit tests cover truncated files.
 
+### Performance
+
+```sh
+go test ./internal/geo -run '^$' -bench 'Country|Check'
+go test ./internal/geo -run '^$' -bench OpenDB -benchtime 3x
+go test ./internal/waf -run '^$' -bench MiddlewareGeo
+PRISMWAF_BENCH_GEO_DB=/tmp/country.mmdb go test ./internal/geo -run '^$' -bench 'Country/real'
+```
+
+The benchmarks in `internal/geo` use a test database with 200,000 IPv4
+and 20,000 IPv6 networks of 20 countries, written by `geotest`. Real
+country databases have more networks, but the search tree has the same
+depth, so a lookup costs about the same.
+
+Run on 2026-12-01 on Linux (aarch64, 2 vCPUs) with Go 1.25.0, median
+of 3 runs:
+
+| Benchmark | Time | Allocations |
+|-----------|-----:|------------:|
+| `Country`, GeoLite2 record (`country`), same address | 0.20 µs | 2 |
+| `Country`, `registered_country` only | 0.23 µs | 3 |
+| `Country`, IPinfo record (`country_code`) | 0.43 µs | 9 |
+| `Country`, IPv6 | 0.28 µs | 2 |
+| `Country`, address not in the database | 0.01 µs | 0 |
+| `Country`, a different network each time (CPU cache misses) | 0.84 µs | 2 |
+| `Check`, private address (no lookup) | 0.03 µs | 0 |
+| `Check`, allowed | 0.25 µs | 2 |
+| `Check`, blocked, same client (event remembered) | 0.40 µs | 2 |
+| `Check`, blocked, a new client each time (new event ID) | 0.77 µs | 4 |
+| `Check`, blocked, new clients with 100,000 remembered | 0.79 µs | 4 |
+| `Check`, blocked, 100 `-geo-exempt` networks | 0.73 µs | 2 |
+| `CheckParallel` (2 goroutines), allowed / blocked / new clients | 0.15 / 0.23 / 0.89 µs | 2 / 2 / 4 |
+| `MiddlewareGeo`, typical `GET` without geo filtering | 11.9 µs | 56 |
+| `MiddlewareGeo`, with `-geo-allow`, allowed | 12.9 µs | 71 |
+| `MiddlewareGeo`, with `-geo-allow`, blocked | 3.2 µs | 28 |
+| `OpenDB` (read, verify, probes) of the test database (13 MiB, a record per network) | 244 ms | |
+
+- Geo filtering adds about 1 µs to a request, under 10 % of the
+  signature inspection of a typical `GET`. A blocked client costs a
+  quarter of a request that passes, as it is rejected before the other
+  checks.
+- Allowed clients share no lock, so lookups scale with the CPUs. Blocked
+  clients share the mutex of the audit events, held for well under a
+  microsecond.
+- 13 of the 15 extra allocations come from the signature inspection of
+  the `X-Prismwaf-Country` header, which is added before it.
+- IPinfo records are slowest, as `country` and `registered_country` are
+  tried before `country_code`.
+- Exemptions are searched one by one, but only for blocked clients:
+  about 3 ns per network.
+- Loading the database takes a few hundred milliseconds at most and only
+  happens at startup and when the file changes. Verifying it decodes every
+  record, and the test database repeats the record of each network, so
+  it is slower than real ones. Lookups go on with the
+  old database meanwhile. The real DB-IP database (8.5 MB) loaded in
+  about 70 ms.
+
+**Problems found and fixed:**
+
+| Problem | Found by | Fix |
+|---------|----------|-----|
+| With 100,000 blocked clients remembered in the last minute, e.g. an attack from many IPv6 `/64` networks, every new blocked client searched the whole map for expired events while holding the lock: 1.0 ms per request, about 1,000 blocked requests per second for all clients together | `BenchmarkCheck/blocked,_new_clients,_full_event_map` | The full map is searched at most once per second (0.79 µs per request). Unit test `TestCheckEventsFull` |
+
+**Not fixed:** bot protection (`internal/bot`) remembers its audit
+events the same way and still searches a full map for every new client.
+
 ## API protection
 
 ```sh

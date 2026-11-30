@@ -303,6 +303,40 @@ func TestCheckEvents(t *testing.T) {
 	}
 }
 
+func TestCheckEventsFull(t *testing.T) {
+	f := newFilter(t, Config{Block: []string{"CN"}})
+	now := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
+	f.now = func() time.Time { return now }
+	fill := func(expires time.Time) {
+		for i := len(f.events); i < maxEvents; i++ {
+			a := netip.AddrFrom4([4]byte{100, byte(i >> 16), byte(i >> 8), byte(i)})
+			f.events[netip.PrefixFrom(a, 32)] = event{"old", expires}
+		}
+	}
+	fill(now.Add(sweepInterval / 2))
+
+	// Full: a new client is logged but not remembered.
+	if d := f.Check("198.51.100.1"); !d.First || len(f.events) != maxEvents {
+		t.Fatalf("full: %+v, %d events", d, len(f.events))
+	}
+	// The events expired, but the map was searched less than
+	// sweepInterval ago.
+	now = now.Add(sweepInterval / 2)
+	if f.Check("198.51.100.2"); len(f.events) != maxEvents {
+		t.Fatalf("searched again after %v: %d events", sweepInterval/2, len(f.events))
+	}
+	// sweepInterval after the first search, the expired events are
+	// removed and the client is remembered.
+	now = now.Add(sweepInterval / 2)
+	d := f.Check("198.51.100.3")
+	if len(f.events) != 1 {
+		t.Fatalf("after the sweep: %d events", len(f.events))
+	}
+	if d2 := f.Check("198.51.100.3"); d2.First || d2.EventID != d.EventID {
+		t.Errorf("not remembered after the sweep: %+v %+v", d, d2)
+	}
+}
+
 func TestNewRejectsInvalidConfig(t *testing.T) {
 	d, _ := openDB(t, geotest.DB{})
 	for _, cfg := range []Config{
@@ -312,20 +346,5 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("New(%+v) succeeded", cfg)
 		}
-	}
-}
-
-func BenchmarkCheck(b *testing.B) {
-	path := filepath.Join(b.TempDir(), "country.mmdb")
-	if err := (geotest.DB{Networks: testNetworks}).Write(path); err != nil {
-		b.Fatal(err)
-	}
-	d, err := OpenDB(path, nil)
-	if err != nil {
-		b.Fatal(err)
-	}
-	f, _ := New(Config{DB: d, Allow: []string{"JP"}})
-	for b.Loop() {
-		f.Check("203.0.113.1")
 	}
 }

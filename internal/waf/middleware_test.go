@@ -547,7 +547,7 @@ func solvePoW(token string) string {
 	}
 }
 
-func geoFilter(t *testing.T, cfg geo.Config) *geo.Filter {
+func geoFilter(t testing.TB, cfg geo.Config) *geo.Filter {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "country.mmdb")
 	db := geotest.DB{Networks: map[string]any{

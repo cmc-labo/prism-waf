@@ -107,7 +107,8 @@ filtering with the previous database. It tries again when the file
 changes.
 
 The file is read into memory: about 8 MB for a country database. A lookup
-takes well under a microsecond.
+takes well under a microsecond, and geo filtering adds about 1 µs to a
+request (see [Testing](testing.md#performance)).
 
 ## How it works
 

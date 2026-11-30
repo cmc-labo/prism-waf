@@ -40,10 +40,14 @@ const reloadInterval = time.Minute
 const staleAge = 60 * 24 * time.Hour
 
 // Audit events of blocked clients are logged once per client and
-// eventInterval; at most maxEvents clients are remembered.
+// eventInterval; at most maxEvents clients are remembered. When that many
+// are, expired events are removed at most once per sweepInterval: a
+// search of the full map takes about a millisecond, too long for every
+// request from a new address.
 const (
 	eventInterval = time.Minute
 	maxEvents     = 100_000
+	sweepInterval = time.Second
 )
 
 // probes are well-known public addresses that a country database must
@@ -240,8 +244,9 @@ type Filter struct {
 	exempt       []netip.Prefix
 	now          func() time.Time // for tests
 
-	mu     sync.Mutex
-	events map[netip.Prefix]event
+	mu        sync.Mutex
+	events    map[netip.Prefix]event
+	nextSweep time.Time // when the full events map may be searched again
 }
 
 type event struct {
@@ -339,7 +344,8 @@ func (f *Filter) event(client netip.Prefix) (id string, first bool) {
 	if e, ok := f.events[client]; ok && now.Before(e.expires) {
 		return e.id, false
 	}
-	if len(f.events) >= maxEvents {
+	if len(f.events) >= maxEvents && !now.Before(f.nextSweep) {
+		f.nextSweep = now.Add(sweepInterval)
 		for k, e := range f.events {
 			if !now.Before(e.expires) {
 				delete(f.events, k)

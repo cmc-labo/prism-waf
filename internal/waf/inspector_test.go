@@ -264,7 +264,7 @@ func get(target string) func() *http.Request {
 	return func() *http.Request { return httptest.NewRequest("GET", target, nil) }
 }
 
-func mustInspector(t *testing.T, maxBodySize int64) *Inspector {
+func mustInspector(t testing.TB, maxBodySize int64) *Inspector {
 	t.Helper()
 	in, err := NewInspector(DefaultSignatures, maxBodySize)
 	if err != nil {
