@@ -93,9 +93,11 @@ func TestRateLimitAlertFlags(t *testing.T) {
 	}{
 		{[]string{"-alert-rate-limited-client", "10/1m"}, "-alert-rate-limited-* options require -rate-limit or -rate-limit-path"},
 		{[]string{"-rate-limit", "10/1m", "-alert-rate-limited-requests", "many"}, "invalid -alert-rate-limited-requests"},
-		{[]string{"-rate-limit", "10/1m", "-alert-webhook", "http://127.0.0.1:1/x"}, "-alert-webhook and -alert-command require an -alert-rate-limited-* or -alert-bot-* threshold"},
+		{[]string{"-rate-limit", "10/1m", "-alert-webhook", "http://127.0.0.1:1/x"}, "-alert-webhook and -alert-command require an -alert-rate-limited-*, -alert-bot-* or -alert-api-* threshold"},
 		{[]string{"-alert-bot-client", "10/1m"}, "-alert-bot-* options require -bot-protection"},
 		{[]string{"-bot-protection", "-alert-bot-requests", "many"}, "invalid -alert-bot-requests"},
+		{[]string{"-alert-api-client", "10/1m"}, "-alert-api-* options require -openapi, -graphql-path or -grpc-descriptor"},
+		{[]string{"-graphql-path", "/graphql", "-alert-api-requests", "many"}, "invalid -alert-api-requests"},
 		{[]string{"-rate-limit", "10/1m", "-alert-rate-limited-client", "10/1m", "-alert-notify-rate-limit", "off"}, "-alert-notify-rate-limit requires -alert-webhook or -alert-command"},
 	} {
 		out, err := runWAF(t, tc.args...)
@@ -173,4 +175,77 @@ func TestBotAlerts(t *testing.T) {
 		checkEvent(t, n, "bot_alert_resolved", "info")
 	}
 	w.waitLog(t, "level=INFO", `msg="bot alert resolved"`, "metric=client")
+}
+
+// TestAPIAlerts makes two clients send GraphQL queries that API protection
+// rejects. Each client, the number of clients and the number of rejected
+// requests are alerted once at the webhook and from the command, and
+// resolved after a quiet window. Valid queries and attacks in arguments,
+// which are signature matches, do not count.
+func TestAPIAlerts(t *testing.T) {
+	hook, cmd := startWebhook(t), newCommand(t)
+	w := startWAF(t, wafOptions{args: []string{
+		"-trusted-proxies", "127.0.0.1",
+		"-graphql-path", "/graphql", "-graphql-max-depth", "2",
+		"-alert-api-requests", "6/4s",
+		"-alert-api-clients", "2/4s",
+		"-alert-api-client", "3/4s",
+		"-alert-webhook", hook.URL, "-alert-command", cmd.line,
+	}})
+	w.waitLog(t, "API alerts enabled", "requests=6/4s", "clients=2/4s", "client=3/4s", "rate_limit=10/1h")
+	post := func(c *client, query string) response {
+		return c.send("POST", "/graphql", "application/json", graphqlBody(query))
+	}
+	first := w.client(t, xff(nil, "203.0.113.7"))
+	second := w.client(t, xff(nil, "198.51.100.4"))
+	if r := post(first, "{ products { name } }"); r.StatusCode != http.StatusOK {
+		t.Fatalf("valid query: status %d", r.StatusCode)
+	}
+	if r := post(first, `{ user(name: "admin'--") { id } }`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("attack in an argument: status %d", r.StatusCode)
+	}
+	for _, c := range []*client{first, second} {
+		for _, q := range []string{
+			"query Deep { a { b { c } } }",
+			"{ __schema { description } }",
+			"query Deep { a { b { c } } }",
+		} {
+			if r := post(c, q); r.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s: status %d", q, r.StatusCode)
+			}
+		}
+	}
+
+	got := cmd.wait(t, 4, 10*time.Second)
+	gotHook := hook.wait(t, 4, 5*time.Second)
+	var events []string
+	for i, n := range got {
+		events = append(events, n.Event+" "+n.Client)
+		checkEvent(t, n, n.Event, "warning")
+		checkEvent(t, gotHook[i], n.Event, "warning")
+		if gotHook[i].Message != n.Message {
+			t.Errorf("webhook %q, command %q", gotHook[i].Message, n.Message)
+		}
+	}
+	if strings.Join(events, ",") != "api_violation_client 203.0.113.7,api_violation_clients ,api_violation_requests ,api_violation_client 198.51.100.4" {
+		t.Fatalf("events %v", events)
+	}
+	if n := got[0]; n.Metric != "client" || n.Count != 3 ||
+		!strings.HasPrefix(n.Message, "Client 203.0.113.7 was rejected by API protection 3 times within ") ||
+		!strings.HasSuffix(n.Message, "(alert threshold: 3 per 4s). Violations: graphql: depth (2), graphql: introspection (1).") ||
+		n.env["PRISMWAF_CLIENT"] != "203.0.113.7" {
+		t.Errorf("client alert %+v", n)
+	}
+	if n := got[2]; n.Metric != "requests" || n.Count != 6 || !strings.HasPrefix(n.Message, "API protection rejected 6 requests within ") ||
+		!strings.HasSuffix(n.Message, "(alert threshold: 6 per 4s). Top clients: 198.51.100.4 (3), 203.0.113.7 (3). Violations: graphql: depth (4), graphql: introspection (2).") {
+		t.Errorf("requests alert %+v", n)
+	}
+	w.waitLog(t, "level=WARN", `msg="API alert"`, "event=api_violation_client", "count=3")
+
+	// Resolved by a window without rejected requests.
+	got = cmd.wait(t, 6, 15*time.Second)
+	for _, n := range got[4:] {
+		checkEvent(t, n, "api_alert_resolved", "info")
+	}
+	w.waitLog(t, "level=INFO", `msg="API alert resolved"`, "metric=client")
 }

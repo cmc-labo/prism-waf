@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -112,6 +113,10 @@ type Config struct {
 	// challenges or blocks, also in ModeDetect, to alert when that happens
 	// too often.
 	BotAlerts *alert.Monitor
+	// APIAlerts, if set, is told of every request that API protection
+	// (OpenAPI, GraphQL, gRPC) rejects, also in ModeDetect, to alert when
+	// that happens too often.
+	APIAlerts *alert.Monitor
 	// Abuse, if set, limits the failed attempts of each client at business
 	// flows such as logins and the distinct IDs it requests, after rate
 	// limiting. It does not apply to gRPC calls.
@@ -643,7 +648,28 @@ func logAPIEvent(cfg Config, logger *slog.Logger, r *http.Request, a *audit.API)
 	a.Message, _ = audit.Truncate(a.Message, maxLoggedData)
 	e.API = a
 	writeEvent(cfg, logger, r, e)
+	if cfg.APIAlerts != nil {
+		// The violation kinds are few, unlike operations, which can be
+		// any path that a client sends.
+		cfg.APIAlerts.Record(alertClient(cfg.TrustedProxies.ClientIP(r)), a.Protocol+": "+a.Violation)
+	}
 	return e.ID
+}
+
+// alertClient returns the address, or the /64 network of an IPv6 address,
+// that alerts count a client as, like the rate limits. A client that is
+// not an IP address, such as a Unix socket, gets the zero prefix.
+func alertClient(clientIP string) netip.Prefix {
+	a, err := netip.ParseAddr(clientIP)
+	if err != nil {
+		return netip.Prefix{}
+	}
+	a = a.Unmap()
+	if a.Is6() {
+		p, _ := a.Prefix(ratelimit.IPv6Prefix)
+		return p
+	}
+	return netip.PrefixFrom(a, a.BitLen())
 }
 
 // logBanEvent writes an audit event for a client that has been banned.

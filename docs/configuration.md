@@ -75,7 +75,7 @@ See [Audit log](audit-log.md#audit-log),
 | `-alert-rate-limited-requests` | (none) | Alert when the rate limits reject this many requests of all clients together, as `N/WINDOW`, e.g. `1000/5m` |
 | `-alert-rate-limited-clients` | (none) | Alert when this many distinct clients exceed a rate limit, as `N/WINDOW`, e.g. `50/5m` (at most 10,000) |
 | `-alert-rate-limited-client` | (none) | Alert when the requests of one client are rejected this many times, as `N/WINDOW`, e.g. `300/5m` |
-| `-alert-webhook` | (none) | URL to `POST` rate limit and [bot](bot-protection.md#alerts) alerts to; alerts are always logged |
+| `-alert-webhook` | (none) | URL to `POST` rate limit, [bot](bot-protection.md#alerts) and [API](api-protection.md#alerts) alerts to; alerts are always logged |
 | `-alert-webhook-format` | `json` | `json`, `slack` (also Mattermost, Google Chat) or `discord` |
 | `-alert-command` | (none) | Shell command run for each alert, with the alert as JSON on stdin and in `PRISMWAF_*` variables |
 | `-alert-notify-rate-limit` | `10/1h` | Most alerts per window as `N/WINDOW`; the others are sent together in one digest when the window ends. `off` disables |
@@ -137,11 +137,17 @@ for. Private addresses always pass. See [Geo filtering](geo-filtering.md).
 | `-graphql-introspection` | `false` | Allow introspection queries (`__schema`, `__type`) |
 | `-grpc-descriptor` | (none) | Protobuf descriptor set (`protoc --include_imports --descriptor_set_out`); calls of other methods and messages that do not match get `PermissionDenied`; repeatable |
 | `-grpc-reflection` | `false` | Allow calls of the gRPC server reflection service |
+| `-alert-api-requests` | (none) | Alert when API protection rejects this many requests of all clients together, as `N/WINDOW`, e.g. `200/5m` |
+| `-alert-api-clients` | (none) | Alert when API protection rejects this many distinct clients, as `N/WINDOW`, e.g. `20/5m` (at most 10,000) |
+| `-alert-api-client` | (none) | Alert when API protection rejects the requests of one client this many times, as `N/WINDOW`, e.g. `50/5m` |
 
 gRPC and gRPC-Web calls are always inspected message by message, with or
 without `-grpc-descriptor`; `-max-body` applies to each message. PrismWAF
 accepts HTTP/2 without TLS (h2c) and sends gRPC calls to `http://`
-backends over h2c. See [API protection](api-protection.md).
+backends over h2c. See [API protection](api-protection.md). API alerts
+are sent to the `-alert-webhook` and `-alert-command` of the
+[rate limiting](#rate-limiting) options; see
+[Alerts](api-protection.md#alerts).
 
 ## Bot protection
 

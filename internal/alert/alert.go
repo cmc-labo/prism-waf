@@ -1,5 +1,5 @@
 // Package alert watches how often a protection is triggered, such as the
-// rate limits or bot protection, and alerts administrators when it exceeds
+// rate limits, bot protection or API protection, and alerts administrators when it exceeds
 // a threshold: many rejected requests in total, many rejected clients, or
 // one client rejected again and again. Alerts are logged and, with a
 // Notifier, sent through a webhook or a command.
@@ -36,6 +36,14 @@ const (
 	EventBotResolved = "bot_alert_resolved"
 )
 
+// Events of API protection alerts.
+const (
+	EventAPIRequests = "api_violation_requests"
+	EventAPIClients  = "api_violation_clients"
+	EventAPIClient   = "api_violation_client"
+	EventAPIResolved = "api_alert_resolved"
+)
+
 // Kind is the protection that a Monitor watches.
 type Kind int
 
@@ -46,6 +54,9 @@ const (
 	// KindBot watches the requests that bot protection challenges or
 	// blocks.
 	KindBot
+	// KindAPI watches the requests that API protection (OpenAPI, GraphQL,
+	// gRPC) rejects.
+	KindAPI
 )
 
 // texts are the event names and messages of a Kind. The messages take the
@@ -86,6 +97,16 @@ var kindTexts = map[Kind]texts{
 		clientAlert:      "Client %s was challenged or blocked by bot protection %d times within %s (alert threshold: %s).",
 		requestsResolved: "Requests challenged or blocked by bot protection are below the alert threshold (%s) again after %s: %d requests in total, at most %d per window.",
 		clientsResolved:  "Clients challenged or blocked by bot protection are below the alert threshold (%s) again after %s: at most %d clients per window.",
+	},
+	KindAPI: {
+		requests: EventAPIRequests, clients: EventAPIClients, client: EventAPIClient, resolved: EventAPIResolved,
+		alertLog: "API alert", resolvedLog: "API alert resolved",
+		rules:            "Violations",
+		requestsAlert:    "API protection rejected %d requests within %s (alert threshold: %s).",
+		clientsAlert:     "%d clients were rejected by API protection within %s (alert threshold: %s).",
+		clientAlert:      "Client %s was rejected by API protection %d times within %s (alert threshold: %s).",
+		requestsResolved: "Requests rejected by API protection are below the alert threshold (%s) again after %s: %d requests in total, at most %d per window.",
+		clientsResolved:  "Clients rejected by API protection are below the alert threshold (%s) again after %s: at most %d clients per window.",
 	},
 }
 

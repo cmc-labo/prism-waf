@@ -323,6 +323,55 @@ func TestBotKind(t *testing.T) {
 	}
 }
 
+func TestAPIKind(t *testing.T) {
+	m, rec, now, logs := newTestMonitor(t, Config{
+		Kind:     KindAPI,
+		Requests: Threshold{Count: 3, Window: time.Minute},
+		Clients:  Threshold{Count: 2, Window: time.Minute},
+		Client:   Threshold{Count: 2, Window: time.Minute},
+	})
+	m.Record(ip("203.0.113.7"), "graphql: depth")
+	m.Record(ip("203.0.113.7"), "graphql: introspection")
+	m.Record(ip("198.51.100.4"), "openapi: unknown_path")
+
+	got := rec.take()
+	if want := "api_violation_client 203.0.113.7,api_violation_requests ,api_violation_clients "; names(got) != want {
+		t.Fatalf("events = %q, want %q", names(got), want)
+	}
+	for i, want := range []string{
+		"Client 203.0.113.7 was rejected by API protection 2 times within less than a second (alert threshold: 2 per 1m0s). Violations: graphql: depth (1), graphql: introspection (1).",
+		"API protection rejected 3 requests within less than a second (alert threshold: 3 per 1m0s). Top clients: 203.0.113.7 (2), 198.51.100.4 (1). Violations: graphql: depth (1), graphql: introspection (1), openapi: unknown_path (1).",
+		"2 clients were rejected by API protection within less than a second (alert threshold: 2 per 1m0s). Top clients: 203.0.113.7 (2), 198.51.100.4 (1). Violations: graphql: depth (1), graphql: introspection (1), openapi: unknown_path (1).",
+	} {
+		if got[i].Message != want {
+			t.Errorf("message %d = %q, want %q", i, got[i].Message, want)
+		}
+	}
+	if !strings.Contains(logs.String(), `msg="API alert" event=api_violation_requests`) {
+		t.Errorf("log does not have the API alert:\n%s", logs)
+	}
+
+	for range 2 {
+		*now = now.Add(time.Minute)
+		m.tick()
+	}
+	got = rec.take()
+	if want := "api_alert_resolved ,api_alert_resolved "; names(got) != want {
+		t.Fatalf("events = %q, want %q", names(got), want)
+	}
+	for i, want := range []string{
+		"Requests rejected by API protection are below the alert threshold (3 per 1m0s) again after 2m0s: 3 requests in total, at most 3 per window.",
+		"Clients rejected by API protection are below the alert threshold (2 per 1m0s) again after 2m0s: at most 2 clients per window.",
+	} {
+		if got[i].Message != want {
+			t.Errorf("resolved message %d = %q, want %q", i, got[i].Message, want)
+		}
+	}
+	if !strings.Contains(logs.String(), `msg="API alert resolved" metric=client client=203.0.113.7`) {
+		t.Errorf("log does not have the resolved client:\n%s", logs)
+	}
+}
+
 func TestInvalidKind(t *testing.T) {
 	if _, err := New(Config{Kind: 7, Requests: Threshold{Count: 1, Window: time.Minute}}); err == nil {
 		t.Error("New accepted an invalid kind")

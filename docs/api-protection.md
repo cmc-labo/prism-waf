@@ -30,6 +30,7 @@ form that the API's clients understand (a [GraphQL error](#responses), a
 - [Audit events](#audit-events)
 - [Order of processing](#order-of-processing)
 - [Rolling out](#rolling-out)
+- [Alerts](#alerts)
 - [Logs](#logs)
 - [Performance](#performance)
 - [Limitations](#limitations)
@@ -326,6 +327,67 @@ limits do not match what clients really send. Start in detection mode:
 Detection mode applies to all of PrismWAF; attacks are not blocked either
 while it is on.
 
+## Alerts
+
+PrismWAF can count the requests that API protection rejects as they
+happen and alert administrators when that exceeds a threshold, e.g. when
+a client probes for endpoints that are not in the document, or a new
+client release sends requests that the schema does not allow:
+
+```sh
+prismwaf -backend http://127.0.0.1:3000 -openapi openapi.yaml -graphql-path /graphql \
+  -alert-api-requests 200/5m \
+  -alert-api-clients 20/5m \
+  -alert-api-client 50/5m \
+  -alert-webhook https://hooks.slack.com/services/T000/B000/XXXX \
+  -alert-webhook-format slack
+```
+
+```
+[PrismWAF waf1] WARNING: Client 203.0.113.7 was rejected by API protection 50 times within 1m12s (alert threshold: 50 per 5m0s). Violations: openapi: unknown_path (47), openapi: method_not_allowed (3).
+[PrismWAF waf1] WARNING: API protection rejected 200 requests within 4m2s (alert threshold: 200 per 5m0s). Top clients: 203.0.113.7 (61), 198.51.100.23 (40), 2001:db8:4:2::/64 (38), 192.0.2.80 (12), 192.0.2.81 (7). Violations: openapi: body (120), graphql: depth (52), openapi: unknown_path (28).
+[PrismWAF waf1] INFO: Requests rejected by API protection are below the alert threshold (200 per 5m0s) again after 15m0s: 1230 requests in total, at most 512 per window.
+```
+
+| Option | Counts | Typical cause |
+|--------|--------|---------------|
+| `-alert-api-requests` | Rejected API requests of all clients together | An attack on the API, or a document, schema or client release that no longer match, which rejects many legitimate requests at once |
+| `-alert-api-clients` | Distinct clients (IPv6: `/64` networks) with rejected requests | A distributed scan, or many users of an app version that the document does not cover |
+| `-alert-api-client` | Rejected requests of a single client | One scanner looking for endpoints, or a script hammering a GraphQL endpoint with deep queries; the alert names its IP |
+
+Every request with an `api` [audit event](#audit-events) counts: OpenAPI,
+GraphQL and gRPC violations, including gRPC reflection. A gRPC stream
+counts once per rejected message. In detection mode, the requests that
+would have been rejected count, so thresholds can be tuned while
+[rolling out](#rolling-out). Attacks that the signatures find in API
+requests (`reason` `signature`) do not count.
+
+The violations in an alert are the protocol and `api.violation`, e.g.
+`openapi: unknown_path` or `graphql: introspection`, with how many
+requests each had. Operations and paths are not listed, as clients can
+send any number of them; find them in the audit log with the `jq`
+commands [above](#audit-events).
+
+API alerts work like the [rate limit alerts](rate-limiting.md#alerts):
+they are alerted as soon as a threshold is reached, resolved by a whole
+window below it, always logged (`msg="API alert"`, `msg="API alert
+resolved"`), and sent to `-alert-webhook` and `-alert-command`, which they
+share with the rate limit and [bot](bot-protection.md#alerts) alerts, as
+does `-alert-notify-rate-limit`. The fields of the `json` format and of a
+command's input are the same, with `top_rules` holding the violations.
+
+| Event | Severity | When |
+|-------|----------|------|
+| `api_violation_requests` | `warning` | `-alert-api-requests` was reached |
+| `api_violation_clients` | `warning` | `-alert-api-clients` was reached |
+| `api_violation_client` | `warning` | A client reached `-alert-api-client` |
+| `api_alert_resolved` | `info` | A window below the requests or clients threshold after its alert |
+
+The `-alert-api-*` options require `-openapi`, `-graphql-path` or
+`-grpc-descriptor`. To pick thresholds, count the rejected requests per
+window in detection mode for a few days, and set the thresholds well
+above a normal day.
+
 ## Logs
 
 | Level | Message | Meaning |
@@ -333,6 +395,9 @@ while it is on.
 | INFO | `OpenAPI validation enabled` | At startup: the `document`, its `version`, the number of `operations` and the base `paths` that are validated |
 | INFO | `GraphQL protection enabled` | At startup: the `paths`, the `schema` files and the limits |
 | INFO | `gRPC schema validation enabled` | At startup: the `descriptors` and the `services` they have |
+| INFO | `API alerts enabled` | At startup: the `-alert-api-*` thresholds and the alert `targets` |
+| WARN | `API alert` | A threshold was reached; see [Alerts](#alerts) |
+| INFO | `API alert resolved` | A whole window below the threshold after an alert |
 
 ## Performance
 

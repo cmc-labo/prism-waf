@@ -30,7 +30,8 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
   3.0/3.1 document; limit the depth, fields, aliases and batches of
   GraphQL queries and block introspection; inspect gRPC and gRPC-Web calls
   message by message while they stream, with optional protobuf schema
-  validation ([details](docs/api-protection.md))
+  validation; alert when rejected API requests surge
+  ([details](docs/api-protection.md))
 - **Geo filtering**: allow or block countries with a GeoIP database
   (MaxMind GeoLite2, DB-IP, IPinfo), and pass the client's country to the
   backend ([details](docs/geo-filtering.md))

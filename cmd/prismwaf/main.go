@@ -124,9 +124,12 @@ func main() {
 	flag.StringVar(&cfg.alertBotRequests, "alert-bot-requests", "", `alert when bot protection challenges or blocks this many requests of all clients together, as N/WINDOW, e.g. "500/5m"`)
 	flag.StringVar(&cfg.alertBotClients, "alert-bot-clients", "", `alert when bot protection challenges or blocks this many distinct clients, as N/WINDOW, e.g. "100/5m"`)
 	flag.StringVar(&cfg.alertBotClient, "alert-bot-client", "", `alert when bot protection challenges or blocks the requests of one client this many times, as N/WINDOW, e.g. "200/5m"`)
-	flag.StringVar(&cfg.alertWebhook, "alert-webhook", "", "URL to POST rate limit and bot alerts to; alerts are always logged")
+	flag.StringVar(&cfg.alertAPIRequests, "alert-api-requests", "", `alert when API protection (OpenAPI, GraphQL, gRPC) rejects this many requests of all clients together, as N/WINDOW, e.g. "200/5m"`)
+	flag.StringVar(&cfg.alertAPIClients, "alert-api-clients", "", `alert when API protection rejects this many distinct clients, as N/WINDOW, e.g. "20/5m"`)
+	flag.StringVar(&cfg.alertAPIClient, "alert-api-client", "", `alert when API protection rejects the requests of one client this many times, as N/WINDOW, e.g. "50/5m"`)
+	flag.StringVar(&cfg.alertWebhook, "alert-webhook", "", "URL to POST rate limit, bot and API alerts to; alerts are always logged")
 	flag.StringVar(&cfg.alertFormat, "alert-webhook-format", notify.FormatJSON, `payload of -alert-webhook: "json", "slack" (also Mattermost, Google Chat) or "discord"`)
-	flag.StringVar(&cfg.alertCommand, "alert-command", "", "shell command to run for each rate limit or bot alert; the alert is passed as JSON on stdin and in PRISMWAF_* variables")
+	flag.StringVar(&cfg.alertCommand, "alert-command", "", "shell command to run for each rate limit, bot or API alert; the alert is passed as JSON on stdin and in PRISMWAF_* variables")
 	flag.StringVar(&cfg.alertNotifyRateLimit, "alert-notify-rate-limit", defaultNotifyRateLimit, `most alerts sent per window as N/WINDOW; the others are sent together when the window ends. "off" disables`)
 	flag.BoolVar(&cfg.alertTest, "alert-test", false, "send a test alert to -alert-webhook and -alert-command and exit")
 	flag.StringVar(&cfg.httpRedirect, "http-redirect", "", `address of a plain HTTP listener that redirects to HTTPS, e.g. ":80"; also answers ACME HTTP-01 challenges (requires HTTPS)`)
@@ -243,6 +246,9 @@ type config struct {
 	alertBotRequests     string
 	alertBotClients      string
 	alertBotClient       string
+	alertAPIRequests     string
+	alertAPIClients      string
+	alertAPIClient       string
 	alertWebhook         string
 	alertFormat          string
 	alertCommand         string
@@ -518,9 +524,19 @@ func (c config) botAlertEnabled() bool {
 	return c.alertBotRequests != "" || c.alertBotClients != "" || c.alertBotClient != ""
 }
 
+func (c config) apiAlertEnabled() bool {
+	return c.alertAPIRequests != "" || c.alertAPIClients != "" || c.alertAPIClient != ""
+}
+
+// apiProtectionEnabled reports whether API protection checks more than
+// gRPC reflection, which is always blocked.
+func (c config) apiProtectionEnabled() bool {
+	return c.openAPI != "" || len(c.graphqlPaths) > 0 || len(c.grpcDescriptors) > 0
+}
+
 func (c config) alertNotifyEnabled() bool { return c.alertWebhook != "" || c.alertCommand != "" }
 
-// alertNotifier returns the notifier for rate limit and bot alerts.
+// alertNotifier returns the notifier for rate limit, bot and API alerts.
 func (c config) alertNotifier(logger *slog.Logger) (*notify.Notifier, error) {
 	return newNotifier(c.alertWebhook, c.alertFormat, c.alertCommand, c.alertNotifyRateLimit, "-alert-notify-rate-limit", logger)
 }
@@ -533,6 +549,11 @@ func (c config) alertConfig() (alert.Config, error) {
 // botAlertConfig parses the -alert-bot-* thresholds.
 func (c config) botAlertConfig() (alert.Config, error) {
 	return parseAlertConfig(alert.KindBot, "-alert-bot-", c.alertBotRequests, c.alertBotClients, c.alertBotClient)
+}
+
+// apiAlertConfig parses the -alert-api-* thresholds.
+func (c config) apiAlertConfig() (alert.Config, error) {
+	return parseAlertConfig(alert.KindAPI, "-alert-api-", c.alertAPIRequests, c.alertAPIClients, c.alertAPIClient)
 }
 
 // parseAlertConfig parses the thresholds of the flags that start with
@@ -724,8 +745,16 @@ func (c config) validate() error {
 			return err
 		}
 	}
-	if c.alertNotifyEnabled() && !c.alertEnabled() && !c.botAlertEnabled() && !c.alertTest {
-		return errors.New("-alert-webhook and -alert-command require an -alert-rate-limited-* or -alert-bot-* threshold")
+	if c.apiAlertEnabled() {
+		if !c.apiProtectionEnabled() {
+			return errors.New("-alert-api-* options require -openapi, -graphql-path or -grpc-descriptor")
+		}
+		if _, err := c.apiAlertConfig(); err != nil {
+			return err
+		}
+	}
+	if c.alertNotifyEnabled() && !c.alertEnabled() && !c.botAlertEnabled() && !c.apiAlertEnabled() && !c.alertTest {
+		return errors.New("-alert-webhook and -alert-command require an -alert-rate-limited-*, -alert-bot-* or -alert-api-* threshold")
 	}
 	if c.alertWebhook == "" && slices.Contains(c.setFlags, "alert-webhook-format") {
 		return errors.New("-alert-webhook-format requires -alert-webhook")
@@ -792,7 +821,7 @@ func run(cfg config, logger *slog.Logger) error {
 			}
 		}
 		if cfg.alertTest {
-			if err := sendTestNotification(alertNotifier, "", "Test alert: PrismWAF will alert here when the rate limits or bot protection are triggered more often than the -alert-rate-limited-* and -alert-bot-* thresholds.", logger); err != nil {
+			if err := sendTestNotification(alertNotifier, "", "Test alert: PrismWAF will alert here when the rate limits, bot protection or API protection are triggered more often than the -alert-rate-limited-*, -alert-bot-* and -alert-api-* thresholds.", logger); err != nil {
 				return err
 			}
 		}
@@ -940,6 +969,20 @@ func run(cfg config, logger *slog.Logger) error {
 			return err
 		}
 	}
+	var apiAlerts *alert.Monitor
+	if cfg.apiAlertEnabled() {
+		ac, err := cfg.apiAlertConfig()
+		if err != nil {
+			return err
+		}
+		ac.Logger = logger
+		if alertNotifier != nil {
+			ac.Notifier = alertNotifier
+		}
+		if apiAlerts, err = alert.New(ac); err != nil {
+			return err
+		}
+	}
 	var abuseGuard *abuse.Guard
 	if cfg.abuseEnabled() {
 		ac, err := cfg.abuseConfig()
@@ -1016,6 +1059,7 @@ func run(cfg config, logger *slog.Logger) error {
 		RateLimiter:     limiter,
 		RateLimitAlerts: alerts,
 		BotAlerts:       botAlerts,
+		APIAlerts:       apiAlerts,
 		Abuse:           abuseGuard,
 		Bans:            bans,
 		Concurrency:     concurrency,
@@ -1239,6 +1283,13 @@ func run(cfg config, logger *slog.Logger) error {
 		}
 		logger.Info("bot alerts enabled", args...)
 	}
+	if apiAlerts != nil {
+		args := []any{"requests", cmp.Or(cfg.alertAPIRequests, "off"), "clients", cmp.Or(cfg.alertAPIClients, "off"), "client", cmp.Or(cfg.alertAPIClient, "off")}
+		if alertNotifier != nil {
+			args = append(args, "targets", alertNotifier.Targets(), "rate_limit", cmp.Or(cfg.alertNotifyRateLimit, "off"))
+		}
+		logger.Info("API alerts enabled", args...)
+	}
 	if cfg.hsts.MaxAge > 0 {
 		logger.Info("HSTS enabled", "header", cfg.hsts.Header())
 	}
@@ -1311,6 +1362,9 @@ func run(cfg config, logger *slog.Logger) error {
 	}
 	if botAlerts != nil {
 		go botAlerts.Run(ctx)
+	}
+	if apiAlerts != nil {
+		go apiAlerts.Run(ctx)
 	}
 	if alerts != nil {
 		go alerts.Run(ctx)
