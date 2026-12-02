@@ -2,9 +2,6 @@
 
 PrismWAF is a reverse-proxy Web Application Firewall written in Go.
 
-> **Status:** early development. Options and the audit log format may
-> still change.
-
 ## Features
 
 - **Attack detection**: built-in signatures for SQL injection, XSS, path
