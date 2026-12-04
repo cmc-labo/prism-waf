@@ -26,6 +26,18 @@ for `-rate-limit`; the command line takes precedence. See
 See [Load balancing](load-balancing.md) and
 [HTTPS backends](https.md#https-backends).
 
+## Caching
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-cache` | `false` | Cache responses that the backend allows shared caches to store (`Cache-Control`) in memory |
+| `-cache-size` | `256MB` | Memory for cached responses (`KB`, `MB`, `GB`) |
+| `-cache-max-object` | `10MB` | Largest response body that is cached |
+| `-cache-path` | (all paths) | Path whose responses may be cached, e.g. `/static/*`; repeatable |
+| `-cache-admin-listen` | (none) | Address of a separate listener to purge the cache and read its counts, e.g. `127.0.0.1:9091` |
+
+See [Caching](caching.md).
+
 ## Inspection
 
 | Flag | Default | Description |

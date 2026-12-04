@@ -23,6 +23,7 @@ import (
 	"github.com/cmc-labo/prism-waf/internal/alert"
 	"github.com/cmc-labo/prism-waf/internal/audit"
 	"github.com/cmc-labo/prism-waf/internal/bot"
+	"github.com/cmc-labo/prism-waf/internal/cache"
 	"github.com/cmc-labo/prism-waf/internal/crs"
 	"github.com/cmc-labo/prism-waf/internal/ddos"
 	"github.com/cmc-labo/prism-waf/internal/geo"
@@ -140,6 +141,11 @@ func main() {
 	flag.StringVar(&cfg.clientAuth, "tls-client-auth", "", `client certificate mode with -tls-client-ca: "require" (default) or "optional"`)
 	flag.StringVar(&cfg.backendCA, "backend-ca", "", "PEM CA file to verify an https:// backend with, instead of the system CAs")
 	flag.BoolVar(&cfg.backendInsecure, "backend-insecure-skip-verify", false, "do not verify the https:// backend certificate (testing only)")
+	flag.BoolVar(&cfg.cache, "cache", false, "cache responses that the backend allows shared caches to store (Cache-Control) in memory")
+	flag.StringVar(&cfg.cacheSize, "cache-size", "256MB", "memory for cached responses, e.g. 256MB or 1GB")
+	flag.StringVar(&cfg.cacheMaxObject, "cache-max-object", "10MB", "largest response body that is cached; larger responses are passed on")
+	flag.Var(&cfg.cachePaths, "cache-path", `path whose responses may be cached, e.g. "/static/*" ("*" at the end for a prefix); repeatable; default all paths`)
+	flag.StringVar(&cfg.cacheAdminListen, "cache-admin-listen", "", `address of a separate listener to purge the cache and read its counts (POST /cache/purge?path=..., GET /cache/stats), e.g. "127.0.0.1:9091"`)
 	flag.StringVar(&cfg.probeListen, "probe-listen", "", `address of a separate listener for liveness and readiness probes (GET /healthz, /readyz), e.g. "127.0.0.1:9090" or ":9090" in a container`)
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
@@ -261,6 +267,11 @@ type config struct {
 	backendCA            string
 	backendInsecure      bool
 	probeListen          string
+	cache                bool
+	cacheSize            string
+	cacheMaxObject       string
+	cachePaths           stringList
+	cacheAdminListen     string
 	// setFlags are the names of the flags given on the command line or
 	// in environment variables, to reject options that would be ignored even when they have their
 	// default value.
@@ -594,8 +605,44 @@ func (c config) acmeNotifyRepeatInterval() time.Duration {
 
 func (c config) tlsEnabled() bool { return len(c.tlsCerts) > 0 || c.acmeEnabled() }
 
+// cacheConfig returns the configuration of the cache.
+func (c config) cacheConfig() (cache.Config, error) {
+	size, err := cache.ParseSize(c.cacheSize)
+	if err != nil {
+		return cache.Config{}, fmt.Errorf("-cache-size: %w", err)
+	}
+	maxObject, err := cache.ParseSize(c.cacheMaxObject)
+	if err != nil {
+		return cache.Config{}, fmt.Errorf("-cache-max-object: %w", err)
+	}
+	if size == 0 || maxObject == 0 {
+		return cache.Config{}, errors.New("-cache-size and -cache-max-object must be more than 0")
+	}
+	return cache.Config{MaxSize: size, MaxObjectSize: maxObject, Paths: c.cachePaths}, nil
+}
+
+func (c config) validateCache() error {
+	if !c.cache {
+		for _, f := range []string{"cache-size", "cache-max-object", "cache-path", "cache-admin-listen"} {
+			if slices.Contains(c.setFlags, f) {
+				return errors.New("-cache-* options require -cache")
+			}
+		}
+		return nil
+	}
+	cc, err := c.cacheConfig()
+	if err != nil {
+		return err
+	}
+	_, err = cache.New(cc)
+	return err
+}
+
 func (c config) validate() error {
 	if err := c.validateDoS(); err != nil {
+		return err
+	}
+	if err := c.validateCache(); err != nil {
 		return err
 	}
 	switch c.engine {
@@ -1049,7 +1096,22 @@ func run(cfg config, logger *slog.Logger) error {
 	// Send net/http's own errors, such as failed TLS handshakes of clients
 	// without a valid certificate, to the operational log.
 	httpErrorLog := slog.NewLogLogger(logger.Handler(), slog.LevelWarn)
-	var handler http.Handler = waf.Middleware(rp, waf.Config{
+	// The cache is behind the WAF: only requests that pass it get cached
+	// responses, and every request counts towards the rate limits.
+	var backendHandler http.Handler = rp
+	var responseCache *cache.Cache
+	if cfg.cache {
+		cc, err := cfg.cacheConfig()
+		if err != nil {
+			return err
+		}
+		cc.Logger = logger
+		if responseCache, err = cache.New(cc); err != nil {
+			return err
+		}
+		backendHandler = responseCache.Handler(rp)
+	}
+	var handler http.Handler = waf.Middleware(backendHandler, waf.Config{
 		Inspector:       inspector,
 		CRS:             crsEngine,
 		Geo:             geoFilter,
@@ -1305,6 +1367,13 @@ func run(cfg config, logger *slog.Logger) error {
 	if cfg.backendInsecure {
 		logger.Warn("backend certificate verification is disabled")
 	}
+	if responseCache != nil {
+		paths := []string(cfg.cachePaths)
+		if len(paths) == 0 {
+			paths = []string{"/*"}
+		}
+		logger.Info("cache enabled", "size", cfg.cacheSize, "max_object", cfg.cacheMaxObject, "paths", paths, "admin", cmp.Or(cfg.cacheAdminListen, "off"))
+	}
 	if cfg.probeListen != "" {
 		logger.Info("probes enabled", "listen", cfg.probeListen, "liveness", "/healthz", "readiness", "/readyz")
 	}
@@ -1342,6 +1411,21 @@ func run(cfg config, logger *slog.Logger) error {
 		}
 		probeSrv = &http.Server{Handler: probe, ReadHeaderTimeout: 10 * time.Second, ErrorLog: httpErrorLog}
 		go probeSrv.Serve(ln)
+	}
+	var cacheAdminSrv *http.Server
+	if responseCache != nil && cfg.cacheAdminListen != "" {
+		ln, err := net.Listen("tcp", cfg.cacheAdminListen)
+		if err != nil {
+			for _, l := range listeners {
+				l.Close()
+			}
+			if probeSrv != nil {
+				probeSrv.Close()
+			}
+			return err
+		}
+		cacheAdminSrv = &http.Server{Handler: responseCache.AdminHandler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: httpErrorLog}
+		go cacheAdminSrv.Serve(ln)
 	}
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {
@@ -1391,6 +1475,9 @@ func run(cfg config, logger *slog.Logger) error {
 		if err := s.Shutdown(shutdownCtx); err != nil && runErr == nil {
 			runErr = err
 		}
+	}
+	if cacheAdminSrv != nil {
+		cacheAdminSrv.Shutdown(shutdownCtx)
 	}
 	// Last, so that probes see the shutdown.
 	if probeSrv != nil {

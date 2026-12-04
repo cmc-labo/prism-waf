@@ -15,6 +15,7 @@
 | [Bot protection guide](bot-protection-guide.md) | Planning and rollout, configurations for common sites, tuning thresholds, troubleshooting false positives, search engines and SEO |
 | [Modes and audit log](audit-log.md) | Block and detection mode, the audit event format, client IP behind proxies |
 | [Load balancing](load-balancing.md) | Several backends, balancing policies, failover, health checks |
+| [Caching](caching.md) | Caching backend responses in memory like a CDN node: what is cached, credentials, `X-Cache`, `304`, purging, order with the protections |
 | [HTTPS](https.md) | TLS termination, SNI, HSTS, mutual TLS, HTTPS backends |
 | [Automatic certificates](acme.md) | ACME/Let's Encrypt: requirements, rate limits, staging, expiry notifications, systemd, troubleshooting |
 | [Testing](testing.md) | Unit and end-to-end tests of bot protection, the CRS, ACME expiry notifications (with a fake ACME CA), geo filtering, API protection, business flow protection and denial of service protection, browser and live tests, test results |

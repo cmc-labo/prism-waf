@@ -21,6 +21,7 @@ PrismWAF has two kinds of tests:
 | [Deployment options](deployment.md) | [`deploy_test.go`](#deployment-options) | [2026-11-22](#results-7) |
 | [Rate limit alerts](rate-limiting.md#alerts) | [`alert_test.go`](#rate-limit-alerts) | [2026-11-25](#results-8) |
 | [Event details](audit-log.md#details-for-clients-and-in-the-log) | [`details_test.go`](#event-details) | [2026-11-30](#results-9) |
+| [Caching](caching.md) | [`cache_test.go`](#caching) | [2026-12-04](#results-10) |
 
 ```sh
 go test ./...                                      # unit tests
@@ -44,6 +45,7 @@ The E2E tests have the `e2e` build tag, so `go test ./...` skips them.
 - [Deployment options](#deployment-options)
 - [Rate limit alerts](#rate-limit-alerts)
 - [Event details](#event-details)
+- [Caching](#caching)
 
 ## Requirements
 
@@ -1178,3 +1180,41 @@ with the race detector.
 |---------|----------|-----|
 | A CRS event with only a rule that rejects on its own (e.g. 200002, an unparsable body) read "Attack, OWASP CRS rule …" | `TestDescribe` | "rejected by OWASP CRS rule …" |
 | CRS messages quoted Coraza's whole "Matched Data: X found within VARIABLE: value" | `TestEventDetails` (E2E) | Only X is quoted; `match.data` keeps the full text |
+
+## Caching
+
+```sh
+go test -race ./internal/cache
+go test -tags e2e -run 'TestCache' -v ./e2e/
+```
+
+### What is tested
+
+| Test | Checks |
+|------|--------|
+| `TestCache` (E2E) | `-cache -cache-path /static/* -cache-admin-listen`, with a backend that counts its requests: a `public` response is `MISS`, then `HIT` with `Age` and its headers, `304` for its `ETag`, also served to a client with a cookie; other paths are `BYPASS`. An attack on a cached URL (in a header and in the query) is blocked by the WAF and logged. A response without `public` is neither stored for nor served to clients with a cookie; a response with `Set-Cookie` is never stored. 10 concurrent requests for a missing slow response make one backend request, the other 9 are `HIT`. The admin listener's counts and purges of a path and of everything; the main listener does not serve them; the startup and purge log lines |
+| `TestCacheWithRateLimit` (E2E) | With `-rate-limit 3/1m`, requests served from the cache count: the fourth gets `429`; the backend got one request |
+| `TestCacheFlags` (E2E) | `-cache-*` without `-cache`, an invalid size, a largest response over the cache size and a relative path are refused |
+| `internal/cache` (unit, fixed clock) | Lifetimes from `s-maxage`, `max-age`, `Expires` and `Date`, less `Age`, in any case; no storing for `no-store`, `private`, `no-cache`, `Set-Cookie`, `Vary: *`, no lifetime, other statuses; `POST`, `Range`, `Upgrade` and other paths bypass; a backend's `X-Cache` is replaced; the credential rules for `Cookie` and `Authorization`; `Vary` variants and a change of `Vary`; `HEAD`; `If-None-Match` (weak, lists, `*`) and `If-Modified-Since` on hits and misses, without conditions sent to the backend; the largest response and eviction of the least recently used; incomplete responses and panics store nothing and release the waiting requests; concurrent requests; purges and the admin handler; event streams are flushed and connections can be hijacked through the cache; sizes |
+| `TestConfigValidate` in `cmd/prismwaf` (unit) | The `-cache-*` option combinations |
+
+**Mutation check.** Each of these changes was caught by the unit tests:
+serving a stored response to a request with credentials, storing a
+response to such a request, storing responses with `Set-Cookie` or
+`private`, storing incomplete responses, caching `Range` requests,
+serving expired responses, sending the conditions to the backend on a
+miss, no size limit.
+
+### Results
+
+2026-12-04, Linux arm64, Go 1.25.0:
+
+| Test | Result | Time |
+|------|--------|-----:|
+| `TestCache` | Pass | 0.6s |
+| `TestCacheWithRateLimit` | Pass | 0.1s |
+| `TestCacheFlags` | Pass | 0.1s |
+
+| Problem | Found by | Fix |
+|---------|----------|-----|
+| A backend's own `X-Cache` header would have been sent as a second value next to PrismWAF's | Review while writing `TestBypass` | `X-Cache` is set when the response starts, replacing the backend's |

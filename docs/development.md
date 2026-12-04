@@ -43,6 +43,7 @@ first published package is private: make it public under the repository's
 cmd/prismwaf/        entry point, environment variables, probes
 prismwaf/            public Go package: PrismWAF as net/http middleware
 internal/proxy/      reverse proxy, load balancing, health checks
+internal/cache/      in-memory HTTP cache of backend responses, purging
 internal/tlsutil/    TLS configuration, certificates (files, SNI, ACME), mTLS, HSTS, HTTPS redirect
 internal/audit/      audit log (JSON Lines)
 internal/normalize/  decoding and canonicalization of request data
