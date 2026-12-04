@@ -45,8 +45,9 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
   failover and health checks ([details](docs/load-balancing.md))
 - **Caching**: keep cacheable backend responses in memory and serve them
   like a CDN node, after the WAF has checked each request; `304`
-  responses, one backend request for concurrent misses, purging
-  ([details](docs/caching.md))
+  responses, one backend request for concurrent misses, revalidation,
+  stale responses while refreshing or when the backend is down, gzip
+  compression, purging ([details](docs/caching.md))
 - **HTTPS**: TLS termination, HTTP/2, SNI, HSTS, mutual TLS, HTTPS
   backends ([details](docs/https.md)), and automatic certificates from
   Let's Encrypt or any ACME CA, with expiry notifications by webhook or

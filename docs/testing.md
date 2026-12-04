@@ -1194,8 +1194,9 @@ go test -tags e2e -run 'TestCache' -v ./e2e/
 |------|--------|
 | `TestCache` (E2E) | `-cache -cache-path /static/* -cache-admin-listen`, with a backend that counts its requests: a `public` response is `MISS`, then `HIT` with `Age` and its headers, `304` for its `ETag`, also served to a client with a cookie; other paths are `BYPASS`. An attack on a cached URL (in a header and in the query) is blocked by the WAF and logged. A response without `public` is neither stored for nor served to clients with a cookie; a response with `Set-Cookie` is never stored. 10 concurrent requests for a missing slow response make one backend request, the other 9 are `HIT`. The admin listener's counts and purges of a path and of everything; the main listener does not serve them; the startup and purge log lines |
 | `TestCacheWithRateLimit` (E2E) | With `-rate-limit 3/1m`, requests served from the cache count: the fourth gets `429`; the backend got one request |
-| `TestCacheFlags` (E2E) | `-cache-*` without `-cache`, an invalid size, a largest response over the cache size and a relative path are refused |
-| `internal/cache` (unit, fixed clock) | Lifetimes from `s-maxage`, `max-age`, `Expires` and `Date`, less `Age`, in any case; no storing for `no-store`, `private`, `no-cache`, `Set-Cookie`, `Vary: *`, no lifetime, other statuses; `POST`, `Range`, `Upgrade` and other paths bypass; a backend's `X-Cache` is replaced; the credential rules for `Cookie` and `Authorization`; `Vary` variants and a change of `Vary`; `HEAD`; `If-None-Match` (weak, lists, `*`) and `If-Modified-Since` on hits and misses, without conditions sent to the backend; the largest response and eviction of the least recently used; incomplete responses and panics store nothing and release the waiting requests; concurrent requests; purges and the admin handler; event streams are flushed and connections can be hijacked through the cache; sizes |
+| `TestCacheStaleAndCompress` (E2E) | `-cache -cache-compress -cache-stale-if-error 1h` with a real backend and `max-age=1`: a JavaScript response is sent gzip compressed (under a quarter of its size) and in full without `Accept-Encoding`; after expiry, the backend's `304` gives `REVALIDATED`; a `stale-while-revalidate` response is `STALE` and then `HIT` with the response fetched in the background; with the backend stopped, the expired response is `STALE` instead of `502`, and an uncached path gets `502` |
+| `TestCacheFlags` (E2E) | `-cache-*` (also `-cache-compress`) without `-cache`, an invalid size, a largest response over the cache size, a relative path and a negative stale time are refused |
+| `internal/cache` (unit, fixed clock) | Lifetimes from `s-maxage`, `max-age`, `Expires` and `Date`, less `Age`, in any case; no storing for `no-store`, `private`, `no-cache`, `Set-Cookie`, `Vary: *`, no lifetime, other statuses; `POST`, `Range`, `Upgrade` and other paths bypass; a backend's `X-Cache` is replaced; the credential rules for `Cookie` and `Authorization`; `Vary` variants and a change of `Vary`; `HEAD`; `If-None-Match` (weak, lists, `*`) and `If-Modified-Since` on hits and misses, without conditions sent to the backend; the largest response and eviction of the least recently used; incomplete responses and panics store nothing and release the waiting requests; concurrent requests; purges and the admin handler; event streams are flushed and connections can be hijacked through the cache; sizes. Expired responses (`stale_test.go`): revalidation with the stored `ETag`, `304` with the client's conditions, a changed response, a `304` that now says `no-store` and a replacement that may not be stored remove it; `stale-while-revalidate` from the response, from the option and the response over the option, with the background fetch, and `must-revalidate`; `stale-if-error` for `502`, without the error's headers, not for a client with a cookie and a response that is not shared, for concurrent waiting requests with one backend request, its end, `stale-if-error=0` over the option; gzip for `Accept-Encoding` with `q` values and `*`, `Vary`, weak `ETag`, `304`, `HEAD`, and no compression for small, image, already encoded or `no-transform` responses or without the option |
 | `TestConfigValidate` in `cmd/prismwaf` (unit) | The `-cache-*` option combinations |
 
 **Mutation check.** Each of these changes was caught by the unit tests:
@@ -1203,7 +1204,13 @@ serving a stored response to a request with credentials, storing a
 response to such a request, storing responses with `Set-Cookie` or
 `private`, storing incomplete responses, caching `Range` requests,
 serving expired responses, sending the conditions to the backend on a
-miss, no size limit.
+miss, no size limit; and for expired responses and compression: serving
+stale despite `must-revalidate`, serving a stale response that is not
+shared to a client with a cookie, leaving the error response's headers,
+serving stale after the stale-if-error time, not sending the validators,
+keeping a response the backend replaced or now marks `no-store`, letting
+waiting requests ask the backend again, ignoring `q=0`, no `Vary`, a
+strong `ETag` on the compressed copy, ignoring `no-transform`.
 
 ### Results
 
@@ -1214,7 +1221,9 @@ miss, no size limit.
 | `TestCache` | Pass | 0.6s |
 | `TestCacheWithRateLimit` | Pass | 0.1s |
 | `TestCacheFlags` | Pass | 0.1s |
+| `TestCacheStaleAndCompress` (2026-12-05) | Pass | 3.4s |
 
 | Problem | Found by | Fix |
 |---------|----------|-----|
 | A backend's own `X-Cache` header would have been sent as a second value next to PrismWAF's | Review while writing `TestBypass` | `X-Cache` is set when the response starts, replacing the backend's |
+| Storing a response over the only stored variant of a URL lost the new one from the index, so it was never served (only hit when two requests stored the same URL; with revalidation, on every refresh) | `TestRevalidate`, `TestStaleWhileRevalidate` | The index entry of the URL is set again after the old response is removed |

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -189,12 +190,89 @@ func TestCacheWithRateLimit(t *testing.T) {
 	}
 }
 
+// TestCacheStaleAndCompress checks the reuse of expired responses with a
+// real backend: revalidated with 304, served while fetched again, and
+// served when the backend is down; and that text is sent gzip compressed.
+func TestCacheStaleAndCompress(t *testing.T) {
+	var calls atomic.Int32
+	text := strings.Repeat("console.log('hello');\n", 200)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		w.Header().Set("Content-Type", "application/javascript")
+		switch r.URL.Path {
+		case "/static/app.js":
+			w.Header().Set("Cache-Control", "public, max-age=1")
+			w.Header().Set("ETag", `"v1"`)
+			if r.Header.Get("If-None-Match") == `"v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			fmt.Fprint(w, text)
+		case "/static/swr.js":
+			w.Header().Set("Cache-Control", "public, max-age=1, stale-while-revalidate=60")
+			fmt.Fprintf(w, "swr #%d", n)
+		}
+	}))
+	defer backend.Close()
+	w := startWAF(t, wafOptions{backend: backend.URL, args: []string{
+		"-cache", "-cache-compress", "-cache-stale-if-error", "1h",
+	}})
+	w.waitLog(t, `msg="cache enabled"`, "stale_if_error=1h0m0s", "compress=true")
+	c := w.client(t, nil)
+
+	gunzip := func(r response) string {
+		t.Helper()
+		zr, err := gzip.NewReader(strings.NewReader(r.body))
+		if err != nil {
+			t.Fatalf("not gzip: %v %q", r.Header, r.body)
+		}
+		b, _ := io.ReadAll(zr)
+		return string(b)
+	}
+	r := c.get("/static/app.js", "Accept-Encoding", "gzip")
+	if r.Header.Get("X-Cache") != "MISS" || r.Header.Get("Content-Encoding") != "gzip" || len(r.body) >= len(text)/4 || gunzip(r) != text {
+		t.Fatalf("compressed: %v, %d bytes", r.Header, len(r.body))
+	}
+	checkCache(t, c.get("/static/app.js"), 200, "HIT", text)
+
+	time.Sleep(1100 * time.Millisecond)
+	// Expired: the backend answers the If-None-Match of PrismWAF with 304.
+	r = c.get("/static/app.js", "Accept-Encoding", "gzip")
+	if r.StatusCode != 200 || r.Header.Get("X-Cache") != "REVALIDATED" || gunzip(r) != text {
+		t.Errorf("revalidated: %d %v", r.StatusCode, r.Header)
+	}
+	checkCache(t, c.get("/static/swr.js"), 200, "MISS", "swr #3")
+	time.Sleep(1100 * time.Millisecond)
+	// Served stale while it is fetched in the background.
+	checkCache(t, c.get("/static/swr.js"), 200, "STALE", "swr #3")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if r := c.get("/static/swr.js"); r.Header.Get("X-Cache") == "HIT" {
+			checkCache(t, r, 200, "HIT", "swr #4")
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not refreshed in the background")
+		}
+	}
+
+	// The backend goes down: the expired response is served instead of
+	// 502.
+	backend.Close()
+	time.Sleep(1100 * time.Millisecond)
+	checkCache(t, c.get("/static/app.js"), 200, "STALE", text)
+	if r := c.get("/static/other.js"); r.StatusCode != http.StatusBadGateway {
+		t.Errorf("not cached: %d", r.StatusCode)
+	}
+}
+
 func TestCacheFlags(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"-cache-size", "1GB"}, "-cache-* options require -cache"},
+		{[]string{"-cache-compress"}, "-cache-* options require -cache"},
+		{[]string{"-cache", "-cache-stale-if-error", "-1s"}, "must not be negative"},
 		{[]string{"-cache-admin-listen", "127.0.0.1:0"}, "-cache-* options require -cache"},
 		{[]string{"-cache", "-cache-size", "lots"}, "-cache-size: invalid size"},
 		{[]string{"-cache", "-cache-size", "1MB", "-cache-max-object", "2MB"}, "must not exceed the cache size"},

@@ -9,12 +9,15 @@ personal.
 ```sh
 prismwaf -backend http://127.0.0.1:3000 \
   -cache -cache-path "/static/*" -cache-path "/images/*" \
+  -cache-stale-if-error 1h -cache-compress \
   -cache-admin-listen 127.0.0.1:9091
 ```
 
 - [Options](#options)
 - [What is cached](#what-is-cached)
 - [Responses](#responses)
+- [Expired responses](#expired-responses)
+- [Compression](#compression)
 - [Purging and counts](#purging-and-counts)
 - [With the other protections](#with-the-other-protections)
 - [Limitations](#limitations)
@@ -27,6 +30,9 @@ prismwaf -backend http://127.0.0.1:3000 \
 | `-cache-size` | `256MB` | Memory for cached responses; the least recently used are removed first. Units `KB`, `MB`, `GB` (powers of 1024) |
 | `-cache-max-object` | `10MB` | Largest response body that is cached; larger responses are passed on |
 | `-cache-path` | (all paths) | Path whose responses may be cached, e.g. `/static/*` (`*` at the end for a prefix); repeatable |
+| `-cache-stale-while-revalidate` | `0` | How long after a response expires it is still served while it is [fetched again](#expired-responses) in the background, for responses without `stale-while-revalidate`, e.g. `1m` |
+| `-cache-stale-if-error` | `0` | How long after a response expires it is [served when the backend fails](#expired-responses), for responses without `stale-if-error`, e.g. `1h` |
+| `-cache-compress` | `false` | [Compress](#compression) text responses with gzip for clients that accept it |
 | `-cache-admin-listen` | (none) | Address of a separate listener to [purge](#purging-and-counts) the cache and read its counts, e.g. `127.0.0.1:9091` |
 
 The other `-cache-*` options require `-cache`. Each PrismWAF process has
@@ -86,12 +92,59 @@ Every response to a request that the cache saw has an `X-Cache` header:
 |-----------|---------|
 | `HIT` | From the cache; `Age` says how many seconds it has been stored (and was old at the backend) |
 | `MISS` | From the backend; stored if it may be |
+| `REVALIDATED` | From the cache, after the backend confirmed the expired response with `304` |
+| `STALE` | An expired response from the cache: while it is fetched again, or because the backend failed |
 | `BYPASS` | Not cacheable: another method, a path that is not cached, a `Range` or `Upgrade` request |
 
 PrismWAF answers `If-None-Match` and `If-Modified-Since` with
 `304 Not Modified` from the stored `ETag` and `Last-Modified`. To store a
 missing response, it asks the backend for the whole response without the
 conditions, and evaluates them itself.
+
+## Expired responses
+
+An expired response is not thrown away at once:
+
+| Case | What PrismWAF does | `X-Cache` |
+|------|--------------------|-----------|
+| The response has an `ETag` or `Last-Modified` | Asks the backend with `If-None-Match` / `If-Modified-Since`. On `304`, the stored body is served and stored again with the headers of the `304`, without the backend sending it again | `REVALIDATED` |
+| Within its stale-while-revalidate time | Serves it at once, and fetches it again in the background (one request to the backend at a time) | `STALE` |
+| The backend answers `500`, `502`, `503` or `504`, or cannot be reached, within its stale-if-error time | Serves it instead of the error. Requests that waited for the same response get it too, without asking the backend again | `STALE` |
+
+The times come from the response, as in
+[RFC 5861](https://www.rfc-editor.org/rfc/rfc5861), and else from
+`-cache-stale-while-revalidate` and `-cache-stale-if-error`, which are off
+by default:
+
+```
+Cache-Control: public, max-age=60, stale-while-revalidate=30, stale-if-error=86400
+```
+
+`must-revalidate` and `proxy-revalidate` forbid serving the response
+expired; it is still revalidated. A directive in the response is used
+even if it is shorter than the option, e.g. `stale-if-error=0` turns it
+off for that response. The credential rules apply as for fresh
+responses. A response that is replaced by one that may not be stored, e.g.
+now with `no-store`, is removed.
+
+Expired responses with an `ETag` or `Last-Modified` stay in memory until
+they are revalidated, purged or pushed out by newer responses.
+
+## Compression
+
+With `-cache-compress`, PrismWAF compresses each cached response once
+with gzip when it is stored, and sends the compressed copy to clients
+whose `Accept-Encoding` allows `gzip`; other clients get the original.
+Responses are compressed if they are at least 1 KiB, not yet compressed
+by the backend (no `Content-Encoding`), without `no-transform`, and of a
+type that compresses well: `text/*`, JSON, JavaScript, XML, `*+json`,
+`*+xml` (such as SVG), WebAssembly, icons and fonts. Images, video and
+archives are already compressed.
+
+Both copies get `Vary: Accept-Encoding`; the compressed one has a weak
+`ETag` (`W/"..."`), as at nginx, which `If-None-Match` still matches. The
+copy counts towards `-cache-size`. Responses that are not cached are not
+compressed.
 
 ## Purging and counts
 
@@ -106,7 +159,7 @@ curl -X POST 'http://127.0.0.1:9091/cache/purge?path=/*'
 # {"purged":12}
 
 curl http://127.0.0.1:9091/cache/stats
-# {"entries":431,"size":18874368,"max_size":268435456,"hits":90211,"misses":3120,"bypasses":15022,"evictions":0}
+# {"entries":431,"size":18874368,"max_size":268435456,"hits":90211,"misses":3120,"bypasses":15022,"evictions":0,"stale":12,"revalidated":340}
 ```
 
 A purge removes the responses of all query strings of a path. It is
@@ -136,10 +189,12 @@ client → geo filtering, rate limits, bot protection, signatures, CRS, API prot
 ## Limitations
 
 - Memory only: the cache is lost at a restart and is not shared between
-  processes. Stale responses are not served while the backend is down,
-  and expired responses are fetched again in full, not revalidated.
-- Responses are not compressed by PrismWAF; a backend that compresses by
-  `Accept-Encoding` should send `Vary: Accept-Encoding`.
+  processes.
+- Only gzip: no Brotli or zstd. A backend that compresses by
+  `Accept-Encoding` itself should send `Vary: Accept-Encoding`.
+- While the backend is down, every request for an expired response still
+  tries the backend first (one at a time per URL) before it gets the
+  stale response.
 - `Range` requests always go to the backend, so large media files are best
   served from elsewhere.
 - Only `-cache-max-object` limits a single response; a backend that sends

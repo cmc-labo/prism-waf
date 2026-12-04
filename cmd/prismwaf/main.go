@@ -145,6 +145,9 @@ func main() {
 	flag.StringVar(&cfg.cacheSize, "cache-size", "256MB", "memory for cached responses, e.g. 256MB or 1GB")
 	flag.StringVar(&cfg.cacheMaxObject, "cache-max-object", "10MB", "largest response body that is cached; larger responses are passed on")
 	flag.Var(&cfg.cachePaths, "cache-path", `path whose responses may be cached, e.g. "/static/*" ("*" at the end for a prefix); repeatable; default all paths`)
+	flag.DurationVar(&cfg.cacheStaleWhileRevalidate, "cache-stale-while-revalidate", 0, "how long after a response expires it is still served while it is fetched again in the background, unless the response has stale-while-revalidate, e.g. 1m")
+	flag.DurationVar(&cfg.cacheStaleIfError, "cache-stale-if-error", 0, "how long after a response expires it is served when the backend fails (500, 502, 503, 504), unless the response has stale-if-error, e.g. 1h")
+	flag.BoolVar(&cfg.cacheCompress, "cache-compress", false, "store a gzip copy of compressible cached responses (text, JSON, JavaScript, XML, SVG) and send it to clients that accept gzip")
 	flag.StringVar(&cfg.cacheAdminListen, "cache-admin-listen", "", `address of a separate listener to purge the cache and read its counts (POST /cache/purge?path=..., GET /cache/stats), e.g. "127.0.0.1:9091"`)
 	flag.StringVar(&cfg.probeListen, "probe-listen", "", `address of a separate listener for liveness and readiness probes (GET /healthz, /readyz), e.g. "127.0.0.1:9090" or ":9090" in a container`)
 	flag.Usage = func() {
@@ -169,109 +172,112 @@ func main() {
 }
 
 type config struct {
-	listen               string
-	backends             stringList
-	lbPolicy             string
-	failTimeout          time.Duration
-	healthPath           string
-	healthInterval       time.Duration
-	healthTimeout        time.Duration
-	maxBody              int64
-	engine               string
-	crsParanoia          int
-	crsThreshold         int
-	crsMaxArgs           int
-	crsBefore            stringList
-	crsAfter             stringList
-	mode                 string
-	auditLog             string
-	logEvents            bool
-	blockDetails         bool
-	trustedProxies       string
-	rateLimit            string
-	rateLimitPaths       stringList
-	rateLimitExempt      string
-	failureLimits        stringList
-	enumerationLimits    stringList
-	rateLimitMaxClients  int
-	readHeaderTimeout    time.Duration
-	bodyTimeout          time.Duration
-	bodyMinRate          int64
-	maxConns             int
-	maxConnsPerIP        int
-	maxRequests          int
-	maxClientRequests    int
-	ban                  string
-	banDuration          time.Duration
-	geoDB                string
-	geoAllow             string
-	geoBlock             string
-	geoExempt            string
-	openAPI              string
-	graphqlPaths         stringList
-	graphqlSchema        stringList
-	graphqlMaxDepth      int
-	graphqlMaxAliases    int
-	graphqlMaxFields     int
-	graphqlMaxBatch      int
-	graphqlIntrospection bool
-	grpcDescriptors      stringList
-	grpcReflection       bool
-	botProtection        bool
-	botChallengeScore    int
-	botBlockScore        int
-	botDifficulty        int
-	botClearanceTTL      time.Duration
-	botSecretFile        string
-	botPaths             stringList
-	botExemptPaths       stringList
-	botExempt            string
-	botVerify            bool
-	botAllowCategories   string
-	botBlockCategories   string
-	botCaptcha           string
-	botCaptchaSiteKey    string
-	botCaptchaSecretFile string
-	botCaptchaScore      int
-	botCaptchaMinScore   float64
-	tlsCerts             stringList
-	tlsKeys              stringList
-	acmeDomains          string
-	acmeCache            string
-	acmeEmail            string
-	acmeDirectory        string
-	acmeNotifyWebhook    string
-	acmeNotifyFormat     string
-	acmeNotifyCommand    string
-	acmeNotifyTest       bool
-	acmeNotifyRepeat     time.Duration
-	acmeNotifyRateLimit  string
-	alertRequests        string
-	alertClients         string
-	alertClient          string
-	alertBotRequests     string
-	alertBotClients      string
-	alertBotClient       string
-	alertAPIRequests     string
-	alertAPIClients      string
-	alertAPIClient       string
-	alertWebhook         string
-	alertFormat          string
-	alertCommand         string
-	alertNotifyRateLimit string
-	alertTest            bool
-	httpRedirect         string
-	hsts                 tlsutil.HSTSPolicy
-	clientCA             string
-	clientAuth           string
-	backendCA            string
-	backendInsecure      bool
-	probeListen          string
-	cache                bool
-	cacheSize            string
-	cacheMaxObject       string
-	cachePaths           stringList
-	cacheAdminListen     string
+	listen                    string
+	backends                  stringList
+	lbPolicy                  string
+	failTimeout               time.Duration
+	healthPath                string
+	healthInterval            time.Duration
+	healthTimeout             time.Duration
+	maxBody                   int64
+	engine                    string
+	crsParanoia               int
+	crsThreshold              int
+	crsMaxArgs                int
+	crsBefore                 stringList
+	crsAfter                  stringList
+	mode                      string
+	auditLog                  string
+	logEvents                 bool
+	blockDetails              bool
+	trustedProxies            string
+	rateLimit                 string
+	rateLimitPaths            stringList
+	rateLimitExempt           string
+	failureLimits             stringList
+	enumerationLimits         stringList
+	rateLimitMaxClients       int
+	readHeaderTimeout         time.Duration
+	bodyTimeout               time.Duration
+	bodyMinRate               int64
+	maxConns                  int
+	maxConnsPerIP             int
+	maxRequests               int
+	maxClientRequests         int
+	ban                       string
+	banDuration               time.Duration
+	geoDB                     string
+	geoAllow                  string
+	geoBlock                  string
+	geoExempt                 string
+	openAPI                   string
+	graphqlPaths              stringList
+	graphqlSchema             stringList
+	graphqlMaxDepth           int
+	graphqlMaxAliases         int
+	graphqlMaxFields          int
+	graphqlMaxBatch           int
+	graphqlIntrospection      bool
+	grpcDescriptors           stringList
+	grpcReflection            bool
+	botProtection             bool
+	botChallengeScore         int
+	botBlockScore             int
+	botDifficulty             int
+	botClearanceTTL           time.Duration
+	botSecretFile             string
+	botPaths                  stringList
+	botExemptPaths            stringList
+	botExempt                 string
+	botVerify                 bool
+	botAllowCategories        string
+	botBlockCategories        string
+	botCaptcha                string
+	botCaptchaSiteKey         string
+	botCaptchaSecretFile      string
+	botCaptchaScore           int
+	botCaptchaMinScore        float64
+	tlsCerts                  stringList
+	tlsKeys                   stringList
+	acmeDomains               string
+	acmeCache                 string
+	acmeEmail                 string
+	acmeDirectory             string
+	acmeNotifyWebhook         string
+	acmeNotifyFormat          string
+	acmeNotifyCommand         string
+	acmeNotifyTest            bool
+	acmeNotifyRepeat          time.Duration
+	acmeNotifyRateLimit       string
+	alertRequests             string
+	alertClients              string
+	alertClient               string
+	alertBotRequests          string
+	alertBotClients           string
+	alertBotClient            string
+	alertAPIRequests          string
+	alertAPIClients           string
+	alertAPIClient            string
+	alertWebhook              string
+	alertFormat               string
+	alertCommand              string
+	alertNotifyRateLimit      string
+	alertTest                 bool
+	httpRedirect              string
+	hsts                      tlsutil.HSTSPolicy
+	clientCA                  string
+	clientAuth                string
+	backendCA                 string
+	backendInsecure           bool
+	probeListen               string
+	cache                     bool
+	cacheSize                 string
+	cacheMaxObject            string
+	cachePaths                stringList
+	cacheAdminListen          string
+	cacheStaleWhileRevalidate time.Duration
+	cacheStaleIfError         time.Duration
+	cacheCompress             bool
 	// setFlags are the names of the flags given on the command line or
 	// in environment variables, to reject options that would be ignored even when they have their
 	// default value.
@@ -618,12 +624,22 @@ func (c config) cacheConfig() (cache.Config, error) {
 	if size == 0 || maxObject == 0 {
 		return cache.Config{}, errors.New("-cache-size and -cache-max-object must be more than 0")
 	}
-	return cache.Config{MaxSize: size, MaxObjectSize: maxObject, Paths: c.cachePaths}, nil
+	if c.cacheStaleWhileRevalidate < 0 || c.cacheStaleIfError < 0 {
+		return cache.Config{}, errors.New("-cache-stale-while-revalidate and -cache-stale-if-error must not be negative")
+	}
+	return cache.Config{
+		MaxSize:              size,
+		MaxObjectSize:        maxObject,
+		Paths:                c.cachePaths,
+		StaleWhileRevalidate: c.cacheStaleWhileRevalidate,
+		StaleIfError:         c.cacheStaleIfError,
+		Compress:             c.cacheCompress,
+	}, nil
 }
 
 func (c config) validateCache() error {
 	if !c.cache {
-		for _, f := range []string{"cache-size", "cache-max-object", "cache-path", "cache-admin-listen"} {
+		for _, f := range []string{"cache-size", "cache-max-object", "cache-path", "cache-admin-listen", "cache-stale-while-revalidate", "cache-stale-if-error", "cache-compress"} {
 			if slices.Contains(c.setFlags, f) {
 				return errors.New("-cache-* options require -cache")
 			}
@@ -1372,7 +1388,9 @@ func run(cfg config, logger *slog.Logger) error {
 		if len(paths) == 0 {
 			paths = []string{"/*"}
 		}
-		logger.Info("cache enabled", "size", cfg.cacheSize, "max_object", cfg.cacheMaxObject, "paths", paths, "admin", cmp.Or(cfg.cacheAdminListen, "off"))
+		logger.Info("cache enabled", "size", cfg.cacheSize, "max_object", cfg.cacheMaxObject, "paths", paths,
+			"stale_while_revalidate", cfg.cacheStaleWhileRevalidate, "stale_if_error", cfg.cacheStaleIfError, "compress", cfg.cacheCompress,
+			"admin", cmp.Or(cfg.cacheAdminListen, "off"))
 	}
 	if cfg.probeListen != "" {
 		logger.Info("probes enabled", "listen", cfg.probeListen, "liveness", "/healthz", "readiness", "/readyz")

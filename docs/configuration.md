@@ -34,6 +34,9 @@ See [Load balancing](load-balancing.md) and
 | `-cache-size` | `256MB` | Memory for cached responses (`KB`, `MB`, `GB`) |
 | `-cache-max-object` | `10MB` | Largest response body that is cached |
 | `-cache-path` | (all paths) | Path whose responses may be cached, e.g. `/static/*`; repeatable |
+| `-cache-stale-while-revalidate` | `0` | How long after expiry a response is served while it is fetched again, unless it has `stale-while-revalidate` |
+| `-cache-stale-if-error` | `0` | How long after expiry a response is served when the backend fails, unless it has `stale-if-error` |
+| `-cache-compress` | `false` | Send cached text responses gzip compressed to clients that accept it |
 | `-cache-admin-listen` | (none) | Address of a separate listener to purge the cache and read its counts, e.g. `127.0.0.1:9091` |
 
 See [Caching](caching.md).

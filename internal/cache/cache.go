@@ -8,13 +8,25 @@
 // set cookies, and responses to requests with credentials (Cookie,
 // Authorization) only if the backend marks them as shared (public or
 // s-maxage).
+//
+// Expired responses are reused: they are revalidated with the backend
+// (If-None-Match, If-Modified-Since), served while they are fetched again
+// in the background (stale-while-revalidate) and served when the backend
+// fails (stale-if-error), as RFC 5861 describes. With Config.Compress, a
+// gzip copy of compressible responses is stored and sent to the clients
+// that accept it.
 package cache
 
 import (
+	"bytes"
+	"compress/gzip"
 	"container/list"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -25,8 +37,10 @@ import (
 )
 
 // Header tells clients how a request was served: HIT (from the cache),
-// MISS (fetched from the backend) or BYPASS (not cacheable, such as a
-// POST, a Range request or a path that is not cached).
+// MISS (fetched from the backend), REVALIDATED (an expired response that
+// the backend confirmed with 304), STALE (an expired response, while it is
+// fetched again or because the backend failed) or BYPASS (not cacheable,
+// such as a POST, a Range request or a path that is not cached).
 const Header = "X-Cache"
 
 // Defaults of Config.
@@ -44,6 +58,10 @@ var cacheableStatus = map[int]bool{
 	http.StatusNotFound: true, http.StatusGone: true,
 }
 
+// minCompressSize is the smallest body that is compressed; for smaller
+// ones, the saving is not worth it.
+const minCompressSize = 1024
+
 // entryOverhead approximates the memory of an entry besides its body and
 // headers.
 const entryOverhead = 256
@@ -59,6 +77,21 @@ type Config struct {
 	// Paths are the URL paths whose responses may be cached: exact paths,
 	// or prefixes ending in "*", e.g. "/static/*". Empty means all paths.
 	Paths []string
+	// StaleWhileRevalidate is how long after a response expires it is
+	// still served while it is fetched again in the background, for
+	// responses without a stale-while-revalidate directive, which
+	// otherwise applies.
+	StaleWhileRevalidate time.Duration
+	// StaleIfError is how long after a response expires it is served when
+	// the backend fails (500, 502, 503 or 504, which includes a backend
+	// that cannot be reached), for responses without a stale-if-error
+	// directive, which otherwise applies.
+	StaleIfError time.Duration
+	// Compress stores a gzip copy of compressible responses (text, JSON,
+	// JavaScript, XML, SVG and the like, of at least 1 KiB, that the
+	// backend did not compress) and sends it to the clients that accept
+	// gzip.
+	Compress bool
 	// Logger is the operational log. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -67,6 +100,9 @@ type Config struct {
 type Cache struct {
 	maxSize, maxObject int64
 	paths              []string
+	staleWhile         time.Duration
+	staleError         time.Duration
+	compress           bool
 	logger             *slog.Logger
 	now                func() time.Time // for tests
 
@@ -77,6 +113,7 @@ type Cache struct {
 	inflight map[string]*flight
 
 	hits, misses, bypasses, evictions atomic.Int64
+	stale, revalidated                atomic.Int64
 }
 
 // variants are the stored responses of a URL: one, or one per value of the
@@ -92,17 +129,30 @@ type entry struct {
 	status       int
 	header       http.Header
 	body         []byte
+	gz           []byte // body compressed with gzip, or nil
 	stored       time.Time
 	expires      time.Time
+	staleWhile   time.Time     // until then served while it is fetched again
+	staleError   time.Time     // until then served when the backend fails
 	initialAge   time.Duration // the Age of the response when it was stored
 	shared       bool          // public or s-maxage: may be served to requests with credentials
 	size         int64
+}
+
+// keep reports whether an expired entry may still be used at now: served
+// stale, or revalidated with its ETag or Last-Modified.
+func (e *entry) keep(now time.Time) bool {
+	return now.Before(e.staleWhile) || now.Before(e.staleError) ||
+		e.header.Get("ETag") != "" || e.header.Get("Last-Modified") != ""
 }
 
 // flight is a fetch of a missing response that other requests wait for.
 type flight struct {
 	done chan struct{}
 	once sync.Once
+	// failed is set before done is closed if the backend failed and a
+	// stale response was served instead.
+	failed bool
 }
 
 func (f *flight) release() { f.once.Do(func() { close(f.done) }) }
@@ -112,14 +162,20 @@ func New(cfg Config) (*Cache, error) {
 	if cfg.MaxSize < 0 || cfg.MaxObjectSize < 0 {
 		return nil, errors.New("cache: sizes must not be negative")
 	}
+	if cfg.StaleWhileRevalidate < 0 || cfg.StaleIfError < 0 {
+		return nil, errors.New("cache: stale durations must not be negative")
+	}
 	c := &Cache{
-		maxSize:   cfg.MaxSize,
-		maxObject: cfg.MaxObjectSize,
-		logger:    cfg.Logger,
-		now:       time.Now,
-		lru:       list.New(),
-		keys:      map[string]*variants{},
-		inflight:  map[string]*flight{},
+		maxSize:    cfg.MaxSize,
+		maxObject:  cfg.MaxObjectSize,
+		staleWhile: cfg.StaleWhileRevalidate,
+		staleError: cfg.StaleIfError,
+		compress:   cfg.Compress,
+		logger:     cfg.Logger,
+		now:        time.Now,
+		lru:        list.New(),
+		keys:       map[string]*variants{},
+		inflight:   map[string]*flight{},
 	}
 	if c.maxSize == 0 {
 		c.maxSize = DefaultMaxSize
@@ -210,10 +266,23 @@ func (c *Cache) Handler(next http.Handler) http.Handler {
 			return
 		}
 		key := primaryKey(r)
-		if c.serveCached(w, r, key) {
-			return
+		e, fresh := c.lookup(key, r.Header)
+		if e != nil && credentialed(r) && !e.shared {
+			// The stored response was made without credentials and may not
+			// be what this user should get.
+			e = nil
 		}
-		if r.Method == http.MethodHead {
+		switch {
+		case e != nil && fresh:
+			c.hits.Add(1)
+			c.write(w, r, e, "HIT")
+			return
+		case e != nil && c.now().Before(e.staleWhile):
+			c.stale.Add(1)
+			c.write(w, r, e, "STALE")
+			c.refresh(r, key, next, e)
+			return
+		case r.Method == http.MethodHead:
 			// Not stored: a HEAD response has no body to serve a GET from.
 			c.misses.Add(1)
 			next.ServeHTTP(&labelWriter{ResponseWriter: w, label: "MISS"}, r)
@@ -227,16 +296,51 @@ func (c *Cache) Handler(next http.Handler) http.Handler {
 			case <-r.Context().Done():
 				return
 			}
+			if f.failed && e != nil && c.now().Before(e.staleError) {
+				c.stale.Add(1)
+				c.write(w, r, e, "STALE")
+				return
+			}
 			if c.serveCached(w, r, key) {
 				return
 			}
-			c.fetch(w, r, key, next, nil)
+			c.fetch(w, r, key, next, nil, e)
 			return
 		}
 		defer c.leave(key, f)
-		c.fetch(w, r, key, next, f)
+		c.fetch(w, r, key, next, f, e)
 	})
 }
+
+// refresh fetches a response again in the background, unless it is being
+// fetched already, while its stale copy e is served.
+func (c *Cache) refresh(r *http.Request, key string, next http.Handler, e *entry) {
+	f, leader := c.join(key)
+	if !leader {
+		return
+	}
+	req := r.Clone(context.WithoutCancel(r.Context()))
+	req.Method = http.MethodGet
+	req.Body, req.ContentLength = http.NoBody, 0
+	go func() {
+		defer c.leave(key, f)
+		defer func() {
+			// The proxy aborts with http.ErrAbortHandler when the backend
+			// breaks off; nothing is sent to a client here.
+			if v := recover(); v != nil && v != http.ErrAbortHandler {
+				c.logger.Error("cache: background refresh failed", "url", key, "panic", v)
+			}
+		}()
+		c.fetch(&discardWriter{h: http.Header{}}, req, key, next, f, e)
+	}()
+}
+
+// discardWriter takes the response of a background refresh.
+type discardWriter struct{ h http.Header }
+
+func (d *discardWriter) Header() http.Header         { return d.h }
+func (d *discardWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (d *discardWriter) WriteHeader(int)             {}
 
 func (c *Cache) bypass(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	c.bypasses.Add(1)
@@ -271,15 +375,11 @@ func (lw *labelWriter) Flush() { http.NewResponseController(lw.ResponseWriter).F
 
 func (lw *labelWriter) Unwrap() http.ResponseWriter { return lw.ResponseWriter }
 
-// serveCached serves r from the cache and reports whether it did.
+// serveCached serves r from the cache if it has a fresh response for it,
+// and reports whether it did.
 func (c *Cache) serveCached(w http.ResponseWriter, r *http.Request, key string) bool {
-	e := c.lookup(key, r.Header)
-	if e == nil {
-		return false
-	}
-	if credentialed(r) && !e.shared {
-		// The stored response was made without credentials and may not
-		// be what this user should get.
+	e, fresh := c.lookup(key, r.Header)
+	if e == nil || !fresh || credentialed(r) && !e.shared {
 		return false
 	}
 	c.hits.Add(1)
@@ -309,67 +409,161 @@ func (c *Cache) leave(key string, f *flight) {
 	c.mu.Unlock()
 }
 
-// lookup returns the fresh response for a request with header h.
-func (c *Cache) lookup(key string, h http.Header) *entry {
+// lookup returns the response for a request with header h, and whether it
+// is fresh. An expired response is returned while it may be served stale
+// or revalidated, and removed otherwise.
+func (c *Cache) lookup(key string, h http.Header) (e *entry, fresh bool) {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := c.keys[key]
 	if v == nil {
-		return nil
+		return nil, false
 	}
 	el := v.m[variantKey(v.vary, h)]
 	if el == nil {
-		return nil
+		return nil, false
 	}
-	e := el.Value.(*entry)
-	if !now.Before(e.expires) {
+	e = el.Value.(*entry)
+	fresh = now.Before(e.expires)
+	if !fresh && !e.keep(now) {
 		c.remove(el)
-		return nil
+		return nil, false
 	}
 	c.lru.MoveToFront(el)
-	return e
+	return e, fresh
 }
 
 // fetch gets the response from next, passes it on and stores it if it may
 // be. f, if not nil, is released as soon as it is known whether the
-// response is stored, so that the requests waiting for it go on.
-func (c *Cache) fetch(w http.ResponseWriter, r *http.Request, key string, next http.Handler, f *flight) {
-	c.misses.Add(1)
+// response is stored, so that the requests waiting for it go on. stale, if
+// not nil, is the expired response for r: it is revalidated with its
+// validators, and served if the backend fails within its stale-if-error
+// time.
+func (c *Cache) fetch(w http.ResponseWriter, r *http.Request, key string, next http.Handler, f *flight, stale *entry) {
 	// The backend must send the whole response to store it; the
-	// conditions are evaluated here.
-	cond := r.Header
-	if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
-		r = r.Clone(r.Context())
-		r.Header.Del("If-None-Match")
-		r.Header.Del("If-Modified-Since")
+	// conditions of the client are evaluated here.
+	orig := r
+	r = r.Clone(r.Context())
+	r.Header.Del("If-None-Match")
+	r.Header.Del("If-Modified-Since")
+	rec := &recorder{w: w, c: c, req: r, orig: orig, max: c.maxObject, f: f, stale: stale}
+	if stale != nil {
+		if etag := stale.header.Get("ETag"); etag != "" {
+			r.Header.Set("If-None-Match", etag)
+		}
+		if lm := stale.header.Get("Last-Modified"); lm != "" {
+			r.Header.Set("If-Modified-Since", lm)
+		}
+		rec.base = w.Header().Clone()
 	}
-	rec := &recorder{w: w, c: c, req: r, max: c.maxObject, release: func() {}}
-	if f != nil {
-		rec.release = f.release
-	}
+	_, rec.background = w.(*discardWriter)
 	defer rec.release()
 	next.ServeHTTP(rec, r)
-	rec.finish(key, cond)
+	rec.finish(key)
 }
 
-// write sends a stored response.
-func (c *Cache) write(w http.ResponseWriter, r *http.Request, e *entry, status string) {
+// write sends a stored response, compressed if it has a gzip copy and the
+// client accepts gzip.
+func (c *Cache) write(w http.ResponseWriter, r *http.Request, e *entry, label string) {
 	h := w.Header()
 	for k, v := range e.header {
 		h[k] = slices.Clone(v)
 	}
-	age := e.initialAge + c.now().Sub(e.stored)
-	h.Set("Age", strconv.FormatInt(int64(age/time.Second), 10))
-	h.Set(Header, status)
+	if label != "MISS" {
+		age := e.initialAge + c.now().Sub(e.stored)
+		h.Set("Age", strconv.FormatInt(int64(age/time.Second), 10))
+	}
+	h.Set(Header, label)
+	body := e.body
+	if e.gz != nil && !varies(h, "Accept-Encoding") {
+		// Both representations: caches after this one must tell them apart.
+		h.Add("Vary", "Accept-Encoding")
+	}
+	if e.gz != nil && acceptsGzip(r.Header) {
+		body = e.gz
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", strconv.Itoa(len(body)))
+		// Another representation: its ETag is weak, as at nginx, so that
+		// the conditions still match with the weak comparison.
+		if etag := h.Get("ETag"); etag != "" && !strings.HasPrefix(etag, "W/") {
+			h.Set("ETag", "W/"+etag)
+		}
+	}
 	if e.status == http.StatusOK && notModified(r.Header, h) {
 		writeNotModified(w)
 		return
 	}
 	w.WriteHeader(e.status)
 	if r.Method != http.MethodHead {
-		w.Write(e.body)
+		w.Write(body)
 	}
+}
+
+// varies reports whether the Vary of h names the header name.
+func varies(h http.Header, name string) bool {
+	for _, v := range h.Values("Vary") {
+		for n := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(n), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// acceptsGzip reports whether a request's Accept-Encoding allows gzip.
+func acceptsGzip(h http.Header) bool {
+	star := false
+	for _, v := range h.Values("Accept-Encoding") {
+		for part := range strings.SplitSeq(v, ",") {
+			name, params, _ := strings.Cut(part, ";")
+			ok := true
+			if q, found := strings.CutPrefix(strings.TrimSpace(params), "q="); found {
+				f, err := strconv.ParseFloat(strings.TrimSpace(q), 64)
+				ok = err == nil && f > 0
+			}
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "gzip", "x-gzip":
+				return ok
+			case "*":
+				star = ok
+			}
+		}
+	}
+	return star
+}
+
+// compressible reports whether a response is worth compressing.
+func compressible(h http.Header, body []byte) bool {
+	if len(body) < minCompressSize || h.Get("Content-Encoding") != "" {
+		return false
+	}
+	if _, ok := parseCacheControl(h.Values("Cache-Control"))["no-transform"]; ok {
+		return false
+	}
+	t, _, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if err != nil {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(t, "text/"), strings.HasSuffix(t, "+json"), strings.HasSuffix(t, "+xml"):
+		return true
+	}
+	switch t {
+	case "application/json", "application/javascript", "application/ecmascript", "application/xml",
+		"application/wasm", "image/x-icon", "font/ttf", "font/otf", "application/vnd.ms-fontobject":
+		return true
+	}
+	return false
+}
+
+func gzipBody(body []byte) []byte {
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	zw.Write(body)
+	zw.Close()
+	return b.Bytes()
 }
 
 // writeNotModified sends 304 with the headers already set, except those of
@@ -410,12 +604,18 @@ type policy struct {
 	initialAge time.Duration
 	shared     bool
 	vary       []string
+	// staleWhile and staleError are the stale-while-revalidate and
+	// stale-if-error directives, or -1 if absent; noStale is set by
+	// must-revalidate and proxy-revalidate, which forbid serving the
+	// response stale.
+	staleWhile, staleError time.Duration
+	noStale                bool
 }
 
 // storable returns how a response may be stored, and false if it may not.
 // withCredentials is whether the request had credentials.
 func storable(status int, h http.Header, now time.Time, withCredentials bool) (policy, bool) {
-	var p policy
+	p := policy{staleWhile: -1, staleError: -1}
 	if !cacheableStatus[status] || h.Get("Set-Cookie") != "" || h.Get("Content-Range") != "" {
 		return p, false
 	}
@@ -460,6 +660,15 @@ func storable(status int, h http.Header, now time.Time, withCredentials bool) (p
 		}
 		p.ttl = expires.Sub(date)
 	}
+	if v, ok := cc["stale-while-revalidate"]; ok {
+		p.staleWhile = seconds(v)
+	}
+	if v, ok := cc["stale-if-error"]; ok {
+		p.staleError = seconds(v)
+	}
+	_, mustRevalidate := cc["must-revalidate"]
+	_, proxyRevalidate := cc["proxy-revalidate"]
+	p.noStale = mustRevalidate || proxyRevalidate
 	if age, err := strconv.ParseInt(h.Get("Age"), 10, 64); err == nil && age > 0 {
 		p.initialAge = time.Duration(age) * time.Second
 	}
@@ -493,6 +702,50 @@ func parseCacheControl(values []string) map[string]string {
 	return cc
 }
 
+// newEntry returns the entry of a response to req. prev, if not nil, is the
+// entry it replaces with the same body, whose gzip copy is reused.
+func (c *Cache) newEntry(key string, req *http.Request, status int, header http.Header, body []byte, p policy, prev *entry) *entry {
+	now := c.now()
+	header.Del(Header)
+	header.Del("Age")
+	e := &entry{
+		key:        key,
+		variant:    variantKey(p.vary, req.Header),
+		host:       strings.ToLower(req.Host),
+		path:       req.URL.Path,
+		status:     status,
+		header:     header,
+		body:       body,
+		stored:     now,
+		expires:    now.Add(p.ttl - p.initialAge),
+		initialAge: p.initialAge,
+		shared:     p.shared,
+	}
+	if !p.noStale {
+		e.staleWhile = e.expires.Add(orDefault(p.staleWhile, c.staleWhile))
+		e.staleError = e.expires.Add(orDefault(p.staleError, c.staleError))
+	}
+	switch {
+	case prev != nil:
+		e.gz = prev.gz
+	case c.compress && compressible(header, body):
+		if gz := gzipBody(body); len(gz) < len(body) {
+			e.gz = gz
+		}
+	}
+	e.size = int64(len(e.body)+len(e.gz)+len(key)+len(e.variant)) + headerSize(header) + entryOverhead
+	return e
+}
+
+// orDefault returns the duration of a directive, or def if it is absent
+// (-1).
+func orDefault(directive, def time.Duration) time.Duration {
+	if directive >= 0 {
+		return directive
+	}
+	return def
+}
+
 // store adds a response, replacing the one of the same URL and variant,
 // and removes the least recently used responses beyond the cache size.
 func (c *Cache) store(e *entry, vary []string) {
@@ -508,11 +761,11 @@ func (c *Cache) store(e *entry, vary []string) {
 	}
 	if v == nil {
 		v = &variants{vary: vary, m: map[string]*list.Element{}}
-		c.keys[e.key] = v
 	}
 	if old := v.m[e.variant]; old != nil {
-		c.remove(old)
+		c.remove(old) // which drops v from c.keys if old was its only variant
 	}
+	c.keys[e.key] = v
 	v.m[e.variant] = c.lru.PushFront(e)
 	c.size += e.size
 	for c.size > c.maxSize {
@@ -529,6 +782,17 @@ func (c *Cache) remove(el *list.Element) {
 		delete(v.m, e.variant)
 		if len(v.m) == 0 {
 			delete(c.keys, e.key)
+		}
+	}
+}
+
+// removeEntry removes e if it is still stored.
+func (c *Cache) removeEntry(e *entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v := c.keys[e.key]; v != nil {
+		if el := v.m[e.variant]; el != nil && el.Value == e {
+			c.remove(el)
 		}
 	}
 }
@@ -562,6 +826,11 @@ type Stats struct {
 	Misses    int64 `json:"misses"`
 	Bypasses  int64 `json:"bypasses"`
 	Evictions int64 `json:"evictions"`
+	// Stale counts the expired responses served (X-Cache: STALE), and
+	// Revalidated the expired responses that the backend confirmed with
+	// 304 (X-Cache: REVALIDATED).
+	Stale       int64 `json:"stale"`
+	Revalidated int64 `json:"revalidated"`
 }
 
 // Stats returns the counts since the start.
@@ -569,29 +838,37 @@ func (c *Cache) Stats() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return Stats{
-		Entries:   c.lru.Len(),
-		Size:      c.size,
-		MaxSize:   c.maxSize,
-		Hits:      c.hits.Load(),
-		Misses:    c.misses.Load(),
-		Bypasses:  c.bypasses.Load(),
-		Evictions: c.evictions.Load(),
+		Entries:     c.lru.Len(),
+		Size:        c.size,
+		MaxSize:     c.maxSize,
+		Hits:        c.hits.Load(),
+		Misses:      c.misses.Load(),
+		Bypasses:    c.bypasses.Load(),
+		Evictions:   c.evictions.Load(),
+		Stale:       c.stale.Load(),
+		Revalidated: c.revalidated.Load(),
 	}
 }
 
 // recorder passes a response on to the client, or, if it may be stored,
 // holds it back until it is complete. A response that becomes larger than
-// max is passed on from then on, and not stored.
+// max is passed on from then on, and not stored. With a stale response, a
+// 304 of the backend revalidates it, and an error of the backend is
+// replaced by it.
 type recorder struct {
-	w       http.ResponseWriter
-	c       *Cache
-	req     *http.Request
-	max     int64
-	release func()
+	w          http.ResponseWriter
+	c          *Cache
+	req        *http.Request // to the backend
+	orig       *http.Request // of the client, with its conditions
+	max        int64
+	f          *flight
+	stale      *entry
+	base       http.Header // the headers of w before the backend's
+	background bool        // a refresh: not counted
 
 	status int
 	policy policy
-	mode   int // modeNone, modePass or modeBuffer
+	mode   int // modeNone, modePass, modeBuffer, modeRevalidated or modeStaleError
 	buf    []byte
 }
 
@@ -599,7 +876,21 @@ const (
 	modeNone = iota
 	modePass
 	modeBuffer
+	modeRevalidated
+	modeStaleError
 )
+
+func (rec *recorder) release() {
+	if rec.f != nil {
+		rec.f.release()
+	}
+}
+
+func (rec *recorder) count(n *atomic.Int64) {
+	if !rec.background {
+		n.Add(1)
+	}
+}
 
 func (rec *recorder) Header() http.Header { return rec.w.Header() }
 
@@ -613,6 +904,18 @@ func (rec *recorder) WriteHeader(code int) {
 		return
 	}
 	rec.status = code
+	if rec.stale != nil {
+		switch code {
+		case http.StatusNotModified:
+			rec.mode = modeRevalidated
+			return
+		case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			if rec.c.now().Before(rec.stale.staleError) {
+				rec.mode = modeStaleError
+				return
+			}
+		}
+	}
 	if p, ok := storable(code, rec.w.Header(), rec.c.now(), credentialed(rec.req)); ok {
 		rec.policy = p
 		rec.mode = modeBuffer
@@ -637,8 +940,11 @@ func (rec *recorder) Write(b []byte) (int, error) {
 	if rec.mode == modeNone {
 		rec.WriteHeader(http.StatusOK)
 	}
-	if rec.mode == modePass {
+	switch rec.mode {
+	case modePass:
 		return rec.w.Write(b)
+	case modeRevalidated, modeStaleError:
+		return len(b), nil // replaced by the stale response
 	}
 	if int64(len(rec.buf)+len(b)) > rec.max {
 		rec.pass()
@@ -657,49 +963,81 @@ func (rec *recorder) Flush() {
 
 func (rec *recorder) Unwrap() http.ResponseWriter { return rec.w }
 
-// finish stores and sends a response that was held back. cond has the
-// conditions of the client's request.
-func (rec *recorder) finish(key string, cond http.Header) {
+// restore removes the headers of the backend's response, which a stored
+// response replaces.
+func (rec *recorder) restore() {
+	h := rec.w.Header()
+	clear(h)
+	maps.Copy(h, rec.base)
+}
+
+// finish stores and sends a response that was held back, or the stale
+// response.
+func (rec *recorder) finish(key string) {
 	if rec.mode == modeNone {
 		rec.WriteHeader(http.StatusOK)
 	}
-	if rec.mode != modeBuffer {
-		return
+	switch rec.mode {
+	case modePass:
+		rec.count(&rec.c.misses)
+		if rec.stale != nil {
+			// Replaced by a response that is not stored, or an error.
+			rec.c.removeEntry(rec.stale)
+		}
+	case modeStaleError:
+		rec.count(&rec.c.stale)
+		if rec.f != nil {
+			rec.f.failed = true
+		}
+		rec.restore()
+		rec.release()
+		rec.c.write(rec.w, rec.orig, rec.stale, "STALE")
+	case modeRevalidated:
+		rec.revalidate(key)
+	case modeBuffer:
+		rec.count(&rec.c.misses)
+		h := rec.w.Header()
+		if cl := h.Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(rec.buf)) {
+			// Not the whole response: send what came, but do not store it.
+			rec.pass()
+			return
+		}
+		e := rec.c.newEntry(key, rec.req, rec.status, h.Clone(), rec.buf, rec.policy, nil)
+		rec.c.store(e, rec.policy.vary)
+		rec.release()
+		rec.c.write(rec.w, rec.orig, e, "MISS")
 	}
-	h := rec.w.Header()
-	if cl := h.Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(rec.buf)) {
-		// Not the whole response: send what came, but do not store it.
-		rec.pass()
-		return
-	}
-	now := rec.c.now()
-	header := h.Clone()
-	header.Del(Header)
-	header.Del("Age")
-	e := &entry{
-		key:        key,
-		variant:    variantKey(rec.policy.vary, rec.req.Header),
-		host:       strings.ToLower(rec.req.Host),
-		path:       rec.req.URL.Path,
-		status:     rec.status,
-		header:     header,
-		body:       rec.buf,
-		stored:     now,
-		expires:    now.Add(rec.policy.ttl - rec.policy.initialAge),
-		initialAge: rec.policy.initialAge,
-		shared:     rec.policy.shared,
-	}
-	e.size = int64(len(e.body)+len(key)+len(e.variant)) + headerSize(header) + entryOverhead
-	rec.c.store(e, rec.policy.vary)
-	rec.release()
-	h.Set(Header, "MISS")
+}
 
-	if rec.status == http.StatusOK && notModified(cond, h) {
-		writeNotModified(rec.w)
-		return
+// notModifiedSkip are the headers of a 304 that do not update the stored
+// response: they describe the empty body of the 304, or are set here.
+var notModifiedSkip = []string{"Content-Length", "Content-Encoding", "Content-Range", "Transfer-Encoding", Header}
+
+// revalidate updates the stale response with the headers of the backend's
+// 304 (RFC 9111, section 4.3.4), stores it again if it may be, and sends
+// it.
+func (rec *recorder) revalidate(key string) {
+	rec.count(&rec.c.revalidated)
+	header := rec.stale.header.Clone()
+	for k, v := range rec.w.Header() {
+		if !slices.Contains(notModifiedSkip, k) {
+			header[k] = slices.Clone(v)
+		}
 	}
-	rec.w.WriteHeader(rec.status)
-	rec.w.Write(rec.buf)
+	var e *entry
+	if p, ok := storable(rec.stale.status, header, rec.c.now(), credentialed(rec.req)); ok {
+		e = rec.c.newEntry(key, rec.req, rec.stale.status, header, rec.stale.body, p, rec.stale)
+		rec.c.store(e, p.vary)
+	} else {
+		// No longer storable, e.g. now no-store: sent once, and removed.
+		rec.c.removeEntry(rec.stale)
+		copied := *rec.stale
+		copied.header = header
+		e = &copied
+	}
+	rec.restore()
+	rec.release()
+	rec.c.write(rec.w, rec.orig, e, "REVALIDATED")
 }
 
 func headerSize(h http.Header) int64 {
