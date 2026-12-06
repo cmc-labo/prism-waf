@@ -66,6 +66,17 @@
 // reverse proxy, list it in Options.TrustedProxies, so that the client
 // address is taken from its X-Forwarded-For header instead. The header is
 // never trusted from other peers, since any client can set it.
+//
+// # Request headers
+//
+// The prismwaf command passes its results to the backend in X-Prismwaf-*
+// request headers, such as X-Prismwaf-Country. The middleware removes
+// these headers from requests, also when spelled with "_", so that
+// handlers never see values that a client made up. It sets none of them
+// itself yet. Requests are otherwise passed on unchanged.
+//
+// The guide in docs/library.md shows the middleware with routers, the
+// rollout in detection mode, recipes and tests.
 package prismwaf
 
 import (

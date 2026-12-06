@@ -132,3 +132,57 @@ func ExampleWAF_Middleware() {
 
 	log.Fatal(http.ListenAndServe(":8080", root))
 }
+
+// Behind a load balancer, list it in TrustedProxies, so that each client
+// is rate limited by the address in X-Forwarded-For instead of all of them
+// together by the address of the load balancer.
+func Example_trustedProxies() {
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok")
+	})
+
+	w, err := prismwaf.New(prismwaf.Options{
+		RateLimit:      "1/1m",
+		TrustedProxies: []string{"192.0.2.1"}, // the load balancer
+		AuditLog:       io.Discard,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	h := w.Middleware(app)
+
+	for _, client := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.1"} {
+		r := httptest.NewRequest("GET", "/", nil) // from 192.0.2.1
+		r.Header.Set("X-Forwarded-For", client)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		fmt.Println(client, rec.Code)
+	}
+	// Output:
+	// 198.51.100.1 200
+	// 198.51.100.2 200
+	// 198.51.100.1 429
+}
+
+// The middleware removes X-Prismwaf-* request headers, which the prismwaf
+// command uses to pass its results to the backend, so that handlers never
+// see values that a client made up. See docs/internal-headers.md.
+func Example_internalHeaders() {
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Printf("verified=%q country=%q agent=%q\n",
+			r.Header.Get("X-Prismwaf-Bot-Verified"), r.Header.Get("X_Prismwaf_Country"), r.Header.Get("User-Agent"))
+	})
+
+	w, err := prismwaf.New(prismwaf.Options{AuditLog: io.Discard})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("User-Agent", "curl/8.5.0")
+	r.Header.Set("X-Prismwaf-Bot-Verified", "true")
+	r.Header["X_Prismwaf_Country"] = []string{"JP"} // as some servers read it
+	w.Middleware(app).ServeHTTP(httptest.NewRecorder(), r)
+	// Output:
+	// verified="" country="" agent="curl/8.5.0"
+}

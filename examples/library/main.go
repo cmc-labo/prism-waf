@@ -4,6 +4,9 @@
 //	go run ./examples/library
 //	curl 'http://localhost:8080/search?q=shoes'              # 200
 //	curl "http://localhost:8080/search?q=1'+OR+'1'='1"       # 403
+//
+// WAF_MODE=detect only logs attacks, for a rollout without blocking; see
+// docs/library.md.
 package main
 
 import (
@@ -31,7 +34,9 @@ func main() {
 	})
 
 	waf, err := prismwaf.New(prismwaf.Options{
-		Engine:         prismwaf.EngineBuiltin,
+		Engine: prismwaf.EngineBuiltin,
+		// "" blocks, "detect" only logs; New rejects anything else.
+		Mode:           prismwaf.Mode(os.Getenv("WAF_MODE")),
 		RateLimit:      "300/1m",
 		RateLimitPaths: []string{"POST /login=5/1m"},
 		AuditLog:       os.Stdout,

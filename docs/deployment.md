@@ -258,8 +258,9 @@ if err != nil {
 http.ListenAndServe(":8080", waf.Middleware(mux))
 ```
 
-A runnable program is in
-[`examples/library`](../examples/library/main.go):
+The [Go library guide](library.md) covers routers, the rollout in
+detection mode, recipes, testing and a production checklist. A runnable
+program is in [`examples/library`](../examples/library/main.go):
 
 ```sh
 go run ./examples/library
@@ -315,4 +316,6 @@ business flow limits, geo filtering, bans, limits of connections and
 requests in progress, CRS rule exclusion files and TLS are only available
 in the reverse proxy and the sidecar. The internal packages may change;
 only `prismwaf` is a public API, and it may still change while PrismWAF
-is in early development.
+is in early development. The library removes `X-Prismwaf-*` request
+headers like the proxy, but sets none yet; see
+[Headers for the backend](internal-headers.md#in-the-go-library).
