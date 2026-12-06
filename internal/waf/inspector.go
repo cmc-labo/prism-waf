@@ -2,6 +2,8 @@ package waf
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"errors"
 	"fmt"
 	"io"
@@ -21,8 +23,21 @@ import (
 // CPU at this size.
 const DefaultMaxBodySize = 128 << 10 // 128 KiB
 
-// ErrBodyTooLarge is returned when a request body exceeds the inspection limit.
+// ErrBodyTooLarge is returned when a request body exceeds the inspection
+// limit, also after it is decompressed.
 var ErrBodyTooLarge = errors.New("waf: request body too large to inspect")
+
+// ErrUnsupportedEncoding is returned for a request body with a
+// Content-Encoding other than gzip, deflate or identity: it cannot be
+// inspected, but the backend may decode it.
+var ErrUnsupportedEncoding = errors.New("waf: request body has a content encoding that cannot be inspected")
+
+// ErrInvalidEncoding is returned for a request body that cannot be
+// decoded with its Content-Encoding.
+var ErrInvalidEncoding = errors.New("waf: request body cannot be decoded with its content encoding")
+
+// maxContentEncodings limits the encodings applied to one body.
+const maxContentEncodings = 2
 
 // Location identifies the part of a request where a signature matched.
 type Location string
@@ -139,15 +154,16 @@ func NewInspector(signatures []Signature, maxBodySize int64) (*Inspector, error)
 // intact, so the request can still be forwarded in detection mode.
 func (in *Inspector) Inspect(r *http.Request) (*Match, error) {
 	if len(in.signatures) == 0 {
-		// Only buffer the body and enforce its size limit, e.g. for the CRS.
-		_, err := in.readBody(r)
+		// Only buffer the body and enforce its size limits, e.g. for the
+		// CRS.
+		_, err := in.Body(r)
 		return nil, err
 	}
 	if m := in.InspectHead(r); m != nil {
 		return m, nil
 	}
 
-	body, err := in.readBody(r)
+	body, err := in.Body(r)
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +228,71 @@ func (in *Inspector) inspectBody(contentType string, body []byte) *Match {
 	}
 	opts := normalize.Options{PlusAsSpace: isFormEncoded(contentType)}
 	return in.match(LocationBody, "", string(body), opts)
+}
+
+// Body buffers the request body, restores it on r, and returns it decoded
+// with its Content-Encoding (gzip or deflate), as the backend may decode
+// it: a payload in a compressed body must not escape inspection. The
+// decoded body is limited like the raw one, so a small "zip bomb" cannot
+// use up memory.
+func (in *Inspector) Body(r *http.Request) ([]byte, error) {
+	body, err := in.readBody(r)
+	if err != nil {
+		return nil, err
+	}
+	return decodeBody(r.Header, body, in.maxBodySize)
+}
+
+// contentEncodings returns the encodings of a body in the order they were
+// applied, without identity.
+func contentEncodings(h http.Header) []string {
+	var encs []string
+	for _, v := range h.Values("Content-Encoding") {
+		for e := range strings.SplitSeq(v, ",") {
+			if e = strings.ToLower(strings.TrimSpace(e)); e != "" && e != "identity" {
+				encs = append(encs, e)
+			}
+		}
+	}
+	return encs
+}
+
+// decodeBody undoes the Content-Encoding of a body, up to max bytes.
+func decodeBody(h http.Header, body []byte, max int64) ([]byte, error) {
+	encs := contentEncodings(h)
+	if len(encs) == 0 {
+		return body, nil
+	}
+	if len(body) == 0 {
+		return body, nil
+	}
+	if len(encs) > maxContentEncodings {
+		return nil, ErrUnsupportedEncoding
+	}
+	for i := len(encs) - 1; i >= 0; i-- {
+		var rd io.Reader
+		var err error
+		switch encs[i] {
+		case "gzip", "x-gzip":
+			rd, err = gzip.NewReader(bytes.NewReader(body))
+		case "deflate": // zlib, as in HTTP
+			rd, err = zlib.NewReader(bytes.NewReader(body))
+		default:
+			return nil, ErrUnsupportedEncoding
+		}
+		if err != nil {
+			return nil, ErrInvalidEncoding
+		}
+		decoded, err := io.ReadAll(io.LimitReader(rd, max+1))
+		if err != nil {
+			return nil, ErrInvalidEncoding
+		}
+		if int64(len(decoded)) > max {
+			return nil, ErrBodyTooLarge
+		}
+		body = decoded
+	}
+	return body, nil
 }
 
 // readBody buffers the request body and restores it on r.

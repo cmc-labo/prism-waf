@@ -65,6 +65,10 @@ const eventInterval = time.Minute
 // maxEvents limits the memory of remembered audit events.
 const maxEvents = 100_000
 
+// sweepInterval is how often a full map of events or verifications is
+// swept at most.
+const sweepInterval = time.Second
+
 // Config configures a Guard.
 type Config struct {
 	// ChallengeScore is the bot score from which clients must solve a
@@ -139,6 +143,10 @@ type Guard struct {
 
 	mu     sync.Mutex
 	events map[eventKey]event
+	// nextSweep is when expired events may be removed again from a full
+	// map: sweeping it for every new client would cost a millisecond each
+	// under a lock, during an attack from many addresses.
+	nextSweep time.Time
 }
 
 type eventKey struct {
@@ -387,7 +395,8 @@ func (g *Guard) event(client netip.Prefix, a Action) (id string, first bool) {
 	if e, ok := g.events[k]; ok && now.Before(e.expires) {
 		return e.id, false
 	}
-	if len(g.events) >= maxEvents {
+	if len(g.events) >= maxEvents && !now.Before(g.nextSweep) {
+		g.nextSweep = now.Add(sweepInterval)
 		for k, e := range g.events {
 			if !now.Before(e.expires) {
 				delete(g.events, k)

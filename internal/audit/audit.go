@@ -35,7 +35,8 @@ type Event struct {
 	// detection mode).
 	Action string `json:"action"`
 	// Reason is why: "signature" (built-in signatures), "crs" (OWASP CRS),
-	// "body_too_large", "rate_limit", "failure_limit" (too many failed
+	// "body_too_large", "unsupported_encoding" and "invalid_encoding" (a
+	// compressed request body that cannot be inspected), "rate_limit", "failure_limit" (too many failed
 	// attempts), "enumeration" (too many distinct IDs), "bot", "geo" or
 	// "api" (API protection).
 	Reason string `json:"reason"`

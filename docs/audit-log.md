@@ -70,7 +70,7 @@ file instead (created with mode `0600`, since payloads may contain secrets).
 | `id` | Event ID. In block mode it is also returned in the `403`/`413`/`429` response body (in a GraphQL error on GraphQL endpoints, in `grpc-message` for gRPC calls) and on the challenge page, so users can report false positives. |
 | `client_ip` | Client address (see [Client IP](#client-ip)). |
 | `action` | `block`, `challenge` (a [bot challenge](bot-protection.md) was served), or `detect` in detection mode. |
-| `reason` | `signature`, `crs`, `body_too_large`, `rate_limit`, `failure_limit`, `enumeration`, `concurrency`, `ban`, `slow_request`, `bot`, `geo` or `api`. |
+| `reason` | `signature`, `crs`, `body_too_large`, `unsupported_encoding`, `invalid_encoding` ([compressed bodies](detection.md#compressed-bodies)), `rate_limit`, `failure_limit`, `enumeration`, `concurrency`, `ban`, `slow_request`, `bot`, `geo` or `api`. |
 | `message` | What happened in a sentence for people: the action, what was detected, where in the request, by which rule, and what matched (quoted, at most 120 bytes). Also for the other reasons, e.g. `Blocked: client 203.0.113.7/32 exceeded the rate limit POST /login=5/1m; retry after 12s.` Meant for reading and alerting; use the other fields in scripts, as its wording may change. |
 | `country` | With `-geo-db`: the client's country, e.g. `JP`, or `XX` if unknown. Absent for private addresses. See [Geo filtering](geo-filtering.md). |
 | `rule` | The signature that matched, with `description`, what it detects. For the CRS, the most severe matched rule, e.g. `{"id": "942100", "category": "sqli", "description": "SQL Injection Attack Detected via libinjection"}`, or the rule that rejected the request on its own (e.g. 200002). |

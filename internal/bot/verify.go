@@ -35,9 +35,10 @@ type verifier struct {
 	resolver Resolver
 	now      func() time.Time
 
-	mu       sync.Mutex
-	cache    map[verifyKey]verifyResult
-	inflight map[verifyKey]*verifyCall
+	mu        sync.Mutex
+	cache     map[verifyKey]verifyResult
+	inflight  map[verifyKey]*verifyCall
+	nextSweep time.Time // see Guard.nextSweep
 }
 
 type verifyKey struct {
@@ -148,13 +149,16 @@ func isNotFound(err error) bool {
 }
 
 // store caches a result. The cache is bounded: expired results are
-// removed when it is full, then arbitrary ones.
+// removed when it is full, at most once per sweepInterval, then arbitrary
+// ones.
 func (v *verifier) store(k verifyKey, r verifyResult) {
 	if len(v.cache) >= maxVerifications {
-		now := v.now()
-		for k, r := range v.cache {
-			if !now.Before(r.expires) {
-				delete(v.cache, k)
+		if now := v.now(); !now.Before(v.nextSweep) {
+			v.nextSweep = now.Add(sweepInterval)
+			for k, r := range v.cache {
+				if !now.Before(r.expires) {
+					delete(v.cache, k)
+				}
 			}
 		}
 		for k := range v.cache {

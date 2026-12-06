@@ -65,7 +65,7 @@ func Describe(e *Event) string {
 // limits, whose status code already says why.
 func PublicReason(e *Event) string {
 	switch e.Reason {
-	case "signature", "crs", "api", "body_too_large", "slow_request":
+	case "signature", "crs", "api", "body_too_large", "slow_request", "unsupported_encoding", "invalid_encoding":
 		return what(e, false)
 	}
 	return ""
@@ -96,6 +96,10 @@ func what(e *Event, withData bool) string {
 		return "the request body exceeds the inspection limit"
 	case "slow_request":
 		return "the request body was sent too slowly"
+	case "unsupported_encoding":
+		return fmt.Sprintf("the request body has a content encoding that cannot be inspected (%s)", e.Request.Headers["Content-Encoding"])
+	case "invalid_encoding":
+		return fmt.Sprintf("the request body cannot be decoded with its content encoding (%s)", e.Request.Headers["Content-Encoding"])
 	case "api":
 		return describeAPI(e)
 	case "rate_limit", "failure_limit", "enumeration", "ban", "concurrency":

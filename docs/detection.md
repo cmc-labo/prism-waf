@@ -141,6 +141,19 @@ to defeat the keyword prefilters takes about 100 ms of CPU at 128 KiB,
 whether it is inspected raw or as JSON or XML, so raise the limit with
 care.
 
+### Compressed bodies
+
+A request body with `Content-Encoding: gzip` (or `x-gzip`) or `deflate`,
+also both, is decompressed for inspection, as the backend may decompress
+it; it is forwarded as it was sent. The decompressed body must also fit in
+`-max-body`, so a small "zip bomb" gets `413`. A body with another
+encoding, such as `br` or `zstd`, or more than two, cannot be inspected and
+gets `415 Unsupported Media Type` (`reason` `unsupported_encoding`); a body
+that does not decompress gets `400 Bad Request` (`invalid_encoding`). In
+detection mode, both are logged and forwarded. With the CRS, its rule
+920450 rejects every request with `Content-Encoding`; if you remove that
+rule, the CRS inspects the decompressed body too.
+
 The built-in signatures cover common payloads and their usual variations,
 but no signature set is complete. Treat them as a baseline, not complete
 protection.

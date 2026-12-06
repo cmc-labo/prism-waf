@@ -155,8 +155,10 @@ their requests.
 
 PrismWAF sets `X-Prismwaf-Country` on every request it forwards, e.g.
 `X-Prismwaf-Country: JP`, or `XX` for unknown. It is absent for private
-addresses. A value sent by the client is removed, so the backend can trust
-the header if it is only reachable through PrismWAF. Use it, for example,
+addresses. A value sent by the client is removed, also without geo
+filtering, and a client cannot make the proxy drop the header by naming it
+in `Connection`, so the backend can trust the header if it is only
+reachable through PrismWAF. Use it, for example,
 to choose a language or to require more checks from some countries.
 
 With `-geo-db`, every audit event, of any reason, has a `country` field.

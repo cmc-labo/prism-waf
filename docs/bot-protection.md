@@ -395,7 +395,10 @@ all cookies.
 
 Every forwarded request carries the assessment in three headers, also for
 exempt paths and clients and for clients with a clearance cookie. Values
-sent by the client are replaced.
+sent by the client are replaced. Without bot protection, PrismWAF removes
+them, and every other `X-Prismwaf-*` header (also spelled with `_`), from
+requests, and a client cannot make the proxy drop them by naming them in
+`Connection`.
 
 | Header | Example |
 |--------|---------|

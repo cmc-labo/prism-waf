@@ -194,6 +194,8 @@ Rules about files:
 | Body cannot be parsed (rule 200002) | `400 Bad Request` | `crs` |
 | Too many arguments (rule 9500001) | `400 Bad Request` | `crs` |
 | Body larger than `-max-body` | `413 Request Entity Too Large` | `body_too_large` |
+| `Content-Encoding` on the request (rule 920450) | `403 Forbidden` | `crs` |
+| ... which PrismWAF cannot decompress (not gzip or deflate) or decompress to fit `-max-body` | `415` / `400` / `413` | `unsupported_encoding` / `invalid_encoding` / `body_too_large` (see [Compressed bodies](detection.md#compressed-bodies)) |
 | Request line or headers over 64 KiB (plus a few KiB of margin from Go's HTTP server) | `431 Request Header Fields Too Large` | (not logged) |
 | Internal error in the CRS engine | `500 Internal Server Error` (fail closed) | (operational log) |
 

@@ -1227,3 +1227,47 @@ strong `ETag` on the compressed copy, ignoring `no-transform`.
 |---------|----------|-----|
 | A backend's own `X-Cache` header would have been sent as a second value next to PrismWAF's | Review while writing `TestBypass` | `X-Cache` is set when the response starts, replacing the backend's |
 | Storing a response over the only stored variant of a URL lost the new one from the index, so it was never served (only hit when two requests stored the same URL; with revalidation, on every refresh) | `TestRevalidate`, `TestStaleWhileRevalidate` | The index entry of the URL is set again after the old response is removed |
+
+## Security review
+
+2026-12-06: a review of the request path (signatures, CRS, API
+protection, bot protection, rate limits and bans, geo filtering, the
+proxy, the cache, ACME and TLS) for ways around the WAF, denial of
+service and information leaks, with probes for each suspicion.
+
+```sh
+go test -race -run 'TestCompressedBody|TestStripInternalHeaders' ./internal/waf
+go test -tags e2e -run 'TestInternalHeaders|TestCompressedRequestBody' -v ./e2e/
+```
+
+### Findings and fixes
+
+| Finding | Impact | Fix | Tests |
+|---------|--------|-----|-------|
+| A client could send `Connection: X-Prismwaf-Bot-Score` (or another PrismWAF header): Go's reverse proxy removes the headers named in `Connection`, after PrismWAF set them | The backend did not get the bot score, category, verified flag or country, e.g. to skip its own checks for a bot | The `X-Prismwaf-*` names are removed from `Connection` before anything else | `TestStripInternalHeaders`, `TestInternalHeaders` (E2E) |
+| `X-Prismwaf-*` headers sent by clients were passed on when geo filtering or bot protection was off, and spellings with `_` always | A backend that reads `X-Prismwaf-Bot-Verified` or `X-Prismwaf-Country` could be lied to, e.g. while a feature is turned off, or by a server that treats `_` as `-` | All `X-Prismwaf-*` request headers, also with `_`, are removed first | same |
+| A gzip or deflate compressed request body was inspected compressed by the built-in signatures (the CRS rejects `Content-Encoding` with rule 920450) | An attack in the body passed, if the backend decompresses request bodies | Bodies are decompressed for inspection within `-max-body`; other encodings get `415`, broken ones `400` | `TestCompressedBody`, `TestCompressedBodyCRS`, `TestCompressedRequestBody` (E2E) |
+| Bot protection swept its full map of 100,000 audit events, and the cache of 10,000 bot verifications, for every new client, and the ban list for every strike when full, under a lock | CPU denial of service by many addresses (e.g. an IPv6 range): 0.92 ms per request, during which all requests waited (as was fixed for geo filtering) | At most one sweep per second | A benchmark of new clients with a full event map: 924,252 ns/op before, 5,784 ns/op after |
+
+### Checked without findings
+
+- **Client address:** `X-Forwarded-For` and `X-Forwarded-Proto` are only
+  used from `-trusted-proxies`, read from the right; the proxy replaces
+  `X-Forwarded-Host`, so it cannot poison the cache.
+- **CRS:** arguments over the limit are rejected rather than skipped;
+  parse errors and engine errors fail closed; a UTF-16 JSON body and
+  multipart bodies with payloads are blocked by both engines.
+- **Bodies:** over `-max-body` → `413`; a
+  GraphQL query nested 30,000 levels deep is rejected in 7 ms.
+- **Bot protection:** challenges and clearance cookies are HMAC signed
+  and bound to the client address (IPv6 `/64`) and User-Agent, compared in
+  constant time; the redirect after a challenge only goes to paths on the
+  same site; verified bots need forward-confirmed reverse DNS; the CAPTCHA
+  provider's answer is size and time limited.
+- **ACME:** only `-acme-domains` get certificates (no certificate requests
+  for any SNI name), failures back off, the cache is `0700`/`0600`;
+  `acme-tls/1` connections that skip the client certificate check of
+  mutual TLS cannot send requests.
+- **Information:** block pages only have the event ID unless
+  `-block-details`; credentials are masked in audit events; the cache and
+  probe listeners are separate from the main listener.

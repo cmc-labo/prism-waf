@@ -178,6 +178,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 	detect := cfg.Mode == ModeDetect
 	var overload overloadLog
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stripInternalHeaders(r.Header)
 		if cfg.BlockDetails {
 			r = r.WithContext(context.WithValue(r.Context(), eventSlotKey{}, &eventSlot{}))
 		}
@@ -342,6 +343,18 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 				block(http.StatusRequestEntityTooLarge, id)
 				return
 			}
+		case errors.Is(err, ErrUnsupportedEncoding), errors.Is(err, ErrInvalidEncoding):
+			// The body cannot be inspected, but the backend may decode it.
+			bodyRead = false
+			reason, code := "unsupported_encoding", http.StatusUnsupportedMediaType
+			if errors.Is(err, ErrInvalidEncoding) {
+				reason, code = "invalid_encoding", http.StatusBadRequest
+			}
+			id := logEvent(cfg, logger, r, reason, nil)
+			if !detect {
+				block(code, id)
+				return
+			}
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			// The body cannot be forwarded either.
 			id := logSlowRequest(cfg, logger, r)
@@ -371,11 +384,61 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 			}
 		}
 
-		if cfg.CRS != nil && !inspectCRS(cfg, logger, r, bufferedBody(r), block) {
+		if cfg.CRS != nil && !inspectCRS(cfg, logger, r, cfg.Inspector.decodedBody(r), block) {
 			return
 		}
 		forward.ServeHTTP(w, r)
 	})
+}
+
+// internalHeaderPrefix starts the request headers that PrismWAF sets for
+// the backend, such as geo.CountryHeader and bot.ScoreHeader.
+const internalHeaderPrefix = "X-Prismwaf-"
+
+// isInternalHeader reports whether name is, or may be taken by the backend
+// for, a header that PrismWAF sets. Some servers (CGI, PHP, nginx with
+// underscores_in_headers) treat "_" like "-".
+func isInternalHeader(name string) bool {
+	return strings.HasPrefix(http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-")), internalHeaderPrefix)
+}
+
+// stripInternalHeaders removes the headers that PrismWAF sets for the
+// backend from a client's request, so that a client cannot pretend to be
+// from another country or a verified bot when a feature is off. It also
+// removes their names from Connection: the proxy deletes the headers
+// named there, so "Connection: X-Prismwaf-Bot-Score" would drop the bot
+// score that PrismWAF set before it reaches the backend.
+func stripInternalHeaders(h http.Header) {
+	for name := range h {
+		if isInternalHeader(name) {
+			delete(h, name)
+		}
+	}
+	values := h.Values("Connection")
+	if len(values) == 0 {
+		return
+	}
+	var keep []string
+	changed := false
+	for _, v := range values {
+		for token := range strings.SplitSeq(v, ",") {
+			token = strings.TrimSpace(token)
+			switch {
+			case token == "":
+			case isInternalHeader(token):
+				changed = true
+			default:
+				keep = append(keep, token)
+			}
+		}
+	}
+	switch {
+	case !changed:
+	case len(keep) == 0:
+		h.Del("Connection")
+	default:
+		h.Set("Connection", strings.Join(keep, ", "))
+	}
 }
 
 // recordFailures returns a handler that passes requests to next and
@@ -454,7 +517,7 @@ func checkAPI(cfg Config, logger *slog.Logger, r *http.Request) string {
 	if cfg.GraphQL == nil && cfg.OpenAPI == nil {
 		return ""
 	}
-	body := bufferedBody(r)
+	body := cfg.Inspector.decodedBody(r)
 	if cfg.GraphQL != nil && cfg.GraphQL.Handles(r.URL.Path) {
 		v, values := cfg.GraphQL.Check(r, body)
 		if v != nil {
@@ -549,6 +612,16 @@ type graphqlExtensions struct {
 
 // bufferedBody returns the request body that the Inspector buffered, or
 // nil if there is none, e.g. because it was too large in ModeDetect.
+// decodedBody returns the buffered body of r decoded with its
+// Content-Encoding, or as it is if it cannot be decoded (in ModeDetect).
+func (in *Inspector) decodedBody(r *http.Request) []byte {
+	body := bufferedBody(r)
+	if decoded, err := decodeBody(r.Header, body, in.maxBodySize); err == nil {
+		return decoded
+	}
+	return body
+}
+
 func bufferedBody(r *http.Request) []byte {
 	if r.GetBody == nil {
 		return nil

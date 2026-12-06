@@ -148,7 +148,9 @@ func (b *Bans) Strike(r *http.Request, clientIP string) BanDecision {
 		// Requests that were in progress when the ban started.
 		return BanDecision{Banned: true, Client: key, RetryAfter: bn.until.Sub(now), EventID: bn.eventID}
 	}
-	if now.Sub(b.lastSweep) >= time.Minute || len(b.banned) >= b.max {
+	// A full list is swept at most once a second: sweeping it for every
+	// strike would cost much CPU under a lock during an attack.
+	if now.Sub(b.lastSweep) >= time.Minute || len(b.banned) >= b.max && now.Sub(b.lastSweep) >= time.Second {
 		b.sweep(now)
 	}
 	if len(b.banned) >= b.max {
