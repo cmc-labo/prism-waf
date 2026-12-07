@@ -55,7 +55,8 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
 - **Flexible deployment**: a reverse proxy, a container image for running
   as a sidecar (configuration by environment variables, liveness and
   readiness probes, Kubernetes and Compose examples), or a Go library
-  that adds PrismWAF to an application as `net/http` middleware
+  that adds PrismWAF to an application as `net/http` middleware, with
+  geo filtering, bot protection and the `X-Prismwaf-*` headers
   ([details](docs/deployment.md), [library guide](docs/library.md))
 
 ## Quick start
@@ -111,7 +112,8 @@ http.ListenAndServe(":8080", waf.Middleware(mux))
 - [Configuration](docs/configuration.md): all command-line flags
 - [Deployment options](docs/deployment.md): reverse proxy, container
   image and sidecar (Kubernetes, Compose), Go library
-- [Go library guide](docs/library.md): routers, rollout, recipes, testing
+- [Go library guide](docs/library.md): routers, geo filtering and bot
+  protection, rollout, recipes, testing
 - [Headers for the backend](docs/internal-headers.md): `X-Prismwaf-*`
   headers and how they are protected
 - [Signature detection](docs/detection.md)

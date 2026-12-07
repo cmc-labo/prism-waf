@@ -1019,7 +1019,7 @@ go test -tags e2e -run 'TestEnvironment|TestProbes' -v ./e2e/
 | `TestProbes` (E2E) | `/readyz` and `/healthz` on `-probe-listen` answer `200`, other paths `404`; `/healthz` on `-listen` is forwarded to the backend; after `SIGTERM` with a request in progress, `/readyz` answers `503` and `/healthz` `200`, the request completes, and the probes stop when the process exits |
 | `TestApplyEnv`, `TestApplyEnvErrors` (unit) | Names, precedence of the command line, lines of repeatable flags, comma lists, booleans, durations, empty variables, unknown variables, invalid values |
 | `TestProbes`, `TestHealthcheck`, `TestHealthcheckURL` (unit) | Answers of the probes before and after start; exit statuses of `prismwaf healthcheck`; its default URL from `PRISMWAF_PROBE_LISTEN` |
-| `prismwaf` package (unit) | Each engine blocks SQL injection and XSS in the body with `403` and passes normal requests and bodies unchanged; detection mode; the body size limit; path rate limits shared by two handlers of one WAF, per client from `X-Forwarded-For` of a trusted proxy, with exempt clients; invalid options; the package example |
+| `prismwaf` package (unit) | Each engine blocks SQL injection and XSS in the body with `403` and passes normal requests and bodies unchanged; detection mode; the body size limit; path rate limits shared by two handlers of one WAF, per client from `X-Forwarded-For` of a trusted proxy, with exempt clients; invalid options; the package examples. Geo filtering (`TestGeo`, `TestGeoLookupOnly`): the country in `X-Prismwaf-Country`, also from `X-Forwarded-For` of a trusted proxy, forged values (also with `_`) replaced or removed, other countries `403` with a `geo` event, `XX` for unknown addresses. Bot protection (`TestBot`, `TestBotDetect`, `TestBotVerify`): a browser passes with its score and forged headers replaced; curl gets the challenge page, posts the solution to `/.prismwaf/challenge` and passes with the cookie; exempt paths; detection mode; a fake Googlebot is detected unless `DisableVerify`. `TestProtectionOptionErrors`: 12 invalid geo and bot options |
 | `TestTempDirNotWritable` (unit) | Without a writable temporary directory, the CRS fails with an error that says what to do |
 
 ### Results
@@ -1066,6 +1066,10 @@ the code was restored:
 | Library: `TrustedProxies` ignored | Unit |
 | Library: no CRS with `EngineCRS` | Unit |
 | Library: `MaxBodySize` ignored | Unit |
+| Library: `Geo` or `Bot` not passed to the middleware | Unit |
+| Library: `GeoOptions.Allow` or `Exempt` ignored | Unit |
+| Library: `BotOptions.ChallengeScore`, `Difficulty`, `Exempt` or `BlockCategories` ignored | Unit |
+| Library: `DisableVerify` inverted | Unit (`TestBotVerify`, added after this change survived) |
 | No check of the temporary directory (Coraza's error) | Unit |
 | `prismwaf healthcheck` succeeds on any status | Unit |
 

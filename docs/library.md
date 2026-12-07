@@ -1,9 +1,10 @@
 # Go library guide
 
 The package [`prismwaf`](../prismwaf/prismwaf.go) puts PrismWAF's
-inspection and rate limiting into a Go program as `net/http` middleware.
-No second process and no proxy hop: the same rules as the `prismwaf`
-command, the same responses and the same audit log.
+inspection, rate limiting, geo filtering and bot protection into a Go
+program as `net/http` middleware. No second process and no proxy hop: the
+same rules as the `prismwaf` command, the same responses, the same
+`X-Prismwaf-*` headers and the same audit log.
 
 ```sh
 go get github.com/cmc-labo/prism-waf/prismwaf
@@ -13,6 +14,7 @@ go get github.com/cmc-labo/prism-waf/prismwaf
 - [With routers](#with-routers)
 - [Rolling it out](#rolling-it-out)
 - [Recipes](#recipes)
+- [Geo filtering and bot protection](#geo-filtering-and-bot-protection)
 - [Testing your application](#testing-your-application)
 - [Production checklist](#production-checklist)
 - [Library or proxy](#library-or-proxy)
@@ -99,9 +101,12 @@ e.Use(echo.WrapMiddleware(waf.Middleware))
 For gin, wrap the engine (`waf.Middleware(engine)`) instead of using
 `engine.Use`: gin middleware has another signature.
 
-Router middleware runs after routing, so requests to unknown paths are
-not inspected or rate limited; they usually get a cheap 404, but wrap the
-router if every request should count towards the rate limits.
+chi and echo run their middleware for every request, also for paths
+without a route. gorilla/mux runs it only for requests that match a route,
+so requests to other paths are not inspected or rate limited. With
+[bot protection](#geo-filtering-and-bot-protection), wrap the whole router
+in any case: the challenge page posts its solution to
+`/.prismwaf/challenge`, which the middleware must see.
 
 ## Rolling it out
 
@@ -202,6 +207,63 @@ more, at a higher cost per request and with more false positives at
 higher paranoia levels; see [OWASP Core Rule Set](crs.md). `New` loads the
 rules, so create the WAF once at startup.
 
+## Geo filtering and bot protection
+
+`Options.Geo` and `Options.Bot` turn on the protections of the
+[`-geo-*`](geo-filtering.md) and [`-bot-*`](bot-protection.md) flags. The
+middleware then tells your handlers what it found out in request headers,
+which clients cannot forge ([how](internal-headers.md)):
+
+```go
+waf, err := prismwaf.New(prismwaf.Options{
+	Geo: &prismwaf.GeoOptions{
+		DB:    "/var/lib/geoip/GeoLite2-Country.mmdb",
+		Block: []string{"KP"}, // or Allow; neither: only look up countries
+	},
+	Bot: &prismwaf.BotOptions{
+		Secret:          botKey, // 32+ bytes, the same on every instance
+		BlockCategories: []string{"ai_crawler"},
+	},
+	TrustedProxies: []string{"10.0.0.0/8"},
+})
+...
+func handler(w http.ResponseWriter, r *http.Request) {
+	country := r.Header.Get(prismwaf.HeaderCountry)                 // "JP"; "XX" unknown; "" private address
+	score, _ := strconv.Atoi(r.Header.Get(prismwaf.HeaderBotScore)) // 0 to 100
+	verified := r.Header.Get(prismwaf.HeaderBotVerified) == "true"  // e.g. real Googlebot
+	...
+}
+```
+
+| Option | Header | Clients that are rejected |
+|--------|--------|---------------------------|
+| `Geo` | `HeaderCountry` (`X-Prismwaf-Country`) | Countries not in `Allow` or in `Block`: `403` |
+| `Bot` | `HeaderBotScore`, `HeaderBotCategory`, `HeaderBotVerified` | From `ChallengeScore` (default 50): an HTML challenge page with `403`, which a browser solves in about a second and then gets a clearance cookie; from `BlockScore` or in `BlockCategories`: `403` |
+
+Things to know:
+
+- **Wrap the whole router**, so that the challenge's
+  `POST /.prismwaf/challenge` reaches the middleware. Only browsers solve
+  challenges: protect pages with `BotOptions.Paths` and leave APIs for
+  other programs out, or exempt their clients with `Exempt`.
+- **`Secret`**: without it, a random key is generated at startup, and
+  every user is challenged again after a restart or when a load balancer
+  sends them to another instance. Read it from a file or a secret store.
+- **Search engines** that claim to be Googlebot, Bingbot and others are
+  checked with DNS lookups, which need outgoing DNS. `DisableVerify`
+  turns this off.
+- **Behind a load balancer**, `TrustedProxies` is needed for the right
+  country and for clearance cookies, which are bound to the client's
+  address.
+- **The database** is read once by `New`. Create a new WAF (e.g. at a
+  restart) to use an updated file; the proxy reloads it by itself.
+- In `ModeDetect`, nobody is challenged or blocked, but the headers are
+  set and likely bots are logged with `"reason": "bot"`.
+- Not yet in the library: CAPTCHAs, and alerts for bots and countries.
+
+`curl -A 'Mozilla/5.0' ...` alone is challenged, since it lacks the other
+headers of a browser. Test with a browser, or in detection mode.
+
 ## Testing your application
 
 The middleware is an ordinary handler, so `net/http/httptest` tests it
@@ -245,6 +307,8 @@ event, so that a false positive shows up in CI and not in production.
 - [ ] `BlockDetails` off.
 - [ ] No own headers starting with `X-Prismwaf-`: the middleware removes
       them from requests ([why](internal-headers.md#in-the-go-library)).
+- [ ] With `Bot`: a `Secret` shared by all instances, and the whole
+      router wrapped.
 
 ## Library or proxy
 
@@ -252,7 +316,10 @@ event, so that a false positive shows up in CI and not in production.
 |-|---------|------------------|
 | Built-in signatures, CRS, detection mode, audit log | ✓ | ✓ |
 | Rate limits per client and per path | ✓ | ✓ |
-| Bot protection, geo filtering, API schemas, business flow limits, bans, connection limits | | ✓ |
+| Geo filtering, bot protection with proof-of-work challenges | ✓ | ✓ |
+| `X-Prismwaf-*` headers for the application | ✓ | ✓ |
+| CAPTCHAs, alerts, reloading the GeoIP database while running | | ✓ |
+| API schemas, business flow limits, bans, connection limits | | ✓ |
 | Caching, load balancing, TLS and ACME | (your server) | ✓ |
 | Extra process and network hop | none | one |
 | Application language | Go | any |
@@ -273,8 +340,8 @@ the same.
 - [Responses](../prismwaf/prismwaf.go): `403`, `413`, `429` with
   `Retry-After`; gRPC calls get a gRPC status.
 - [Audit events](audit-log.md#audit-log) and their reasons.
-- [Headers for the backend](internal-headers.md), which the library
-  removes from requests.
+- [Headers for the backend](internal-headers.md), which the library sets
+  like the proxy.
 
 Only the `prismwaf` package is a public API; the packages under
 `internal/` may change at any time. The API may still change in minor

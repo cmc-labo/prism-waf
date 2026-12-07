@@ -12,9 +12,10 @@
 //	http.ListenAndServe(":8080", w.Middleware(mux))
 //
 // Requests are inspected and rate limited exactly as the prismwaf command
-// does; blocked requests get the same responses and audit events. The
-// other protections of the command, such as bot protection, geo filtering
-// or API validation, are not available in this package yet.
+// does; blocked requests get the same responses and audit events.
+// Options.Geo and Options.Bot add geo filtering and bot protection. The
+// other protections of the command, such as API validation or bans, are
+// not available in this package yet.
 //
 // # Inspection
 //
@@ -69,11 +70,29 @@
 //
 // # Request headers
 //
-// The prismwaf command passes its results to the backend in X-Prismwaf-*
-// request headers, such as X-Prismwaf-Country. The middleware removes
-// these headers from requests, also when spelled with "_", so that
-// handlers never see values that a client made up. It sets none of them
-// itself yet. Requests are otherwise passed on unchanged.
+// The middleware tells the handlers what it found out about a request in
+// X-Prismwaf-* request headers, as the prismwaf command tells the backend:
+// [HeaderCountry] with Options.Geo, and [HeaderBotScore],
+// [HeaderBotCategory] and [HeaderBotVerified] with Options.Bot. It first
+// removes these headers from every request, also when spelled with "_",
+// so that handlers never see values that a client made up:
+//
+//	country := r.Header.Get(prismwaf.HeaderCountry) // set only by the middleware
+//
+// Requests are otherwise passed on unchanged.
+//
+// # Geo filtering and bot protection
+//
+// Options.Geo looks up the client's country in a MaxMind DB file and can
+// allow or block countries; blocked clients get 403 Forbidden.
+//
+// Options.Bot scores each request for signs of automation. Clients from
+// the challenge score get an HTML page with a proof-of-work challenge,
+// which a browser solves in about a second; it posts the solution to
+// /.prismwaf/challenge, which the middleware answers itself, and
+// sets a clearance cookie. Wrap every path a browser may be challenged on,
+// and the verify path, with the same WAF. gRPC calls cannot solve a
+// challenge and get 403 instead. In ModeDetect, nobody is challenged.
 //
 // The guide in docs/library.md shows the middleware with routers, the
 // rollout in detection mode, recipes and tests.
@@ -173,6 +192,14 @@ type Options struct {
 	// LogEvents also writes every audit event to Logger, as one line with
 	// its message, rule and location, as -log-events does.
 	LogEvents bool
+	// Geo enables geo filtering: the client's country is looked up and
+	// passed on in HeaderCountry, and clients from countries that are
+	// not allowed are rejected. Nil disables it.
+	Geo *GeoOptions
+	// Bot enables bot protection: each request is scored and passed on
+	// with HeaderBotScore, HeaderBotCategory and HeaderBotVerified, and
+	// likely bots must solve a challenge. Nil disables it.
+	Bot *BotOptions
 	// BlockDetails tells clients in the error response which rule
 	// rejected their request and in which part of it, without the matched
 	// data, as -block-details does. It helps with false positives, but
@@ -236,6 +263,12 @@ func New(opts Options) (*WAF, error) {
 		return nil, fmt.Errorf("prismwaf: invalid trusted proxies: %w", err)
 	}
 	if cfg.RateLimiter, err = newLimiter(opts); err != nil {
+		return nil, err
+	}
+	if cfg.Geo, err = newGeo(opts.Geo, opts.Logger); err != nil {
+		return nil, err
+	}
+	if cfg.Bot, err = newBot(opts.Bot, opts.Logger); err != nil {
 		return nil, err
 	}
 	w := opts.AuditLog

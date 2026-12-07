@@ -135,12 +135,21 @@ client named it in `Connection`.
 
 ## In the Go library
 
-The [library](library.md) has no geo filtering or bot protection yet, so
-it sets none of these headers. Its middleware still removes
-`X-Prismwaf-*` headers (and `_` spellings) sent by clients, so handlers
-never see forged values, and code written for the headers keeps working
-when the features come to the library. It leaves `X-Forwarded-For` and
-the other headers alone.
+The [library](library.md#geo-filtering-and-bot-protection) sets the same
+headers for the handlers it wraps: the country with `Options.Geo`, the bot
+headers with `Options.Bot`. The package has constants for their names,
+`prismwaf.HeaderCountry`, `HeaderBotScore`, `HeaderBotCategory` and
+`HeaderBotVerified`.
+
+Its middleware removes `X-Prismwaf-*` headers (and `_` spellings) sent by
+clients first, also when the features are off, so handlers never see
+forged values. There is no `Connection` problem: the middleware calls the
+handlers directly, without a proxy that removes headers. It leaves
+`X-Forwarded-For` and the other headers alone.
+
+The same rules apply as for a backend: if the program can also be reached
+without the middleware, e.g. on a second listener, handlers there can be
+sent any header.
 
 ## Tests
 
@@ -148,7 +157,8 @@ the other headers alone.
 |------|----------------|
 | `TestStripInternalHeaders` (`internal/waf`) | Removal of `X-Prismwaf-*` and `_` spellings; `Connection` tokens removed, other tokens kept, the header deleted when empty |
 | `TestInternalHeaders` (E2E) | Through the real proxy: with bot protection, `Connection` cannot drop the score; with the features off, forged values do not reach the backend |
-| `Example_internalHeaders` (`prismwaf`) | The library removes forged headers |
+| `Example_internalHeaders`, `Example_botProtection` (`prismwaf`) | The library removes forged headers and sets the bot headers |
+| `TestGeo`, `TestGeoLookupOnly`, `TestBot`, `TestBotDetect` (`prismwaf`) | The library sets the country (also behind a trusted proxy) and replaces forged values; blocks countries; challenges curl, accepts the solution and lets the client through with its cookie; detection mode |
 
 See the [security review](testing.md#security-review) for how these
 problems were found.

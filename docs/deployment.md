@@ -10,7 +10,8 @@ PrismWAF can run in three ways:
 
 The sidecar is the reverse proxy in a container, with all of its
 features. The library offers the core of it: inspection with the built-in
-signatures and the CRS, detection mode, rate limiting and the audit log.
+signatures and the CRS, detection mode, rate limiting, geo filtering, bot
+protection with proof-of-work challenges, and the audit log.
 
 - [Container image](#container-image)
 - [Configuration with environment variables](#configuration-with-environment-variables)
@@ -284,6 +285,8 @@ curl "http://localhost:8080/search?q=1'+OR+'1'='1"     # 403
 | `Logger` | `slog.Default()` | The operational log |
 | `LogEvents` | `false` | `-log-events` |
 | `BlockDetails` | `false` | `-block-details` |
+| `Geo` | (off) | `-geo-db`, `-geo-allow`, `-geo-block`, `-geo-exempt`: `&GeoOptions{DB, Allow, Block, Exempt}` |
+| `Bot` | (off) | `-bot-protection` and `-bot-*`: `&BotOptions{ChallengeScore, BlockScore, Difficulty, ClearanceTTL, Secret, Paths, ExemptPaths, Exempt, DisableVerify, AllowCategories, BlockCategories}`; `Secret` holds the key itself, not a file |
 
 `New` validates the options like the command validates its flags and
 returns an error for invalid ones. Blocked requests get the same
@@ -311,11 +314,11 @@ status for gRPC calls) and the same [audit events](audit-log.md).
 
 ### Not in the library yet
 
-Bot protection, API protection (OpenAPI, GraphQL, gRPC schemas),
-business flow limits, geo filtering, bans, limits of connections and
-requests in progress, CRS rule exclusion files and TLS are only available
-in the reverse proxy and the sidecar. The internal packages may change;
-only `prismwaf` is a public API, and it may still change while PrismWAF
-is in early development. The library removes `X-Prismwaf-*` request
-headers like the proxy, but sets none yet; see
+API protection (OpenAPI, GraphQL, gRPC schemas), business flow limits,
+bans, limits of connections and requests in progress, CRS rule exclusion
+files, CAPTCHAs, alerts, reloading the GeoIP database while running, and
+TLS are only available in the reverse proxy and the sidecar. The internal
+packages may change; only `prismwaf` is a public API, and it may still
+change while PrismWAF is in early development. The library sets the
+`X-Prismwaf-*` request headers like the proxy; see
 [Headers for the backend](internal-headers.md#in-the-go-library).

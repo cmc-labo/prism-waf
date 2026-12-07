@@ -186,3 +186,40 @@ func Example_internalHeaders() {
 	// Output:
 	// verified="" country="" agent="curl/8.5.0"
 }
+
+// With Bot, each request is scored, and handlers read the result from
+// headers that clients cannot forge. Likely bots, such as scripts, get a
+// challenge page that a browser solves on its own.
+func Example_botProtection() {
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "category=%s verified=%s", r.Header.Get(prismwaf.HeaderBotCategory), r.Header.Get(prismwaf.HeaderBotVerified))
+	})
+
+	w, err := prismwaf.New(prismwaf.Options{
+		Bot:      &prismwaf.BotOptions{ChallengeScore: 50},
+		AuditLog: io.Discard,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	h := w.Middleware(app)
+
+	browser := httptest.NewRequest("GET", "/", nil)
+	browser.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	browser.Header.Set("Accept", "text/html")
+	browser.Header.Set("Accept-Language", "en")
+	browser.Header.Set("Accept-Encoding", "gzip")
+	browser.Header.Set("X-Prismwaf-Bot-Verified", "true") // replaced
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, browser)
+	fmt.Println(rec.Code, rec.Body.String())
+
+	script := httptest.NewRequest("GET", "/", nil)
+	script.Header.Set("User-Agent", "python-requests/2.32.3")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, script)
+	fmt.Println(rec.Code, rec.Header().Get("Content-Type"))
+	// Output:
+	// 200 category=browser verified=false
+	// 403 text/html; charset=utf-8
+}
