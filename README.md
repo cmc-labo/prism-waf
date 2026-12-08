@@ -114,6 +114,8 @@ http.ListenAndServe(":8080", waf.Middleware(mux))
   image and sidecar (Kubernetes, Compose), Go library
 - [Go library guide](docs/library.md): routers, geo filtering and bot
   protection, rollout, recipes, testing
+- [Geo filtering and bot protection in the library](docs/library-geo-bot.md):
+  step-by-step setup, handlers, rollout, troubleshooting
 - [Headers for the backend](docs/internal-headers.md): `X-Prismwaf-*`
   headers and how they are protected
 - [Signature detection](docs/detection.md)

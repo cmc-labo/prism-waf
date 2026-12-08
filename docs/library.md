@@ -209,6 +209,12 @@ rules, so create the WAF once at startup.
 
 ## Geo filtering and bot protection
 
+The [setup guide for geo filtering and bot protection](library-geo-bot.md)
+walks through preparation, rollout, common configurations, tests and
+troubleshooting; the program
+[`examples/library-protections`](../examples/library-protections/main.go)
+puts it together. In short:
+
 `Options.Geo` and `Options.Bot` turn on the protections of the
 [`-geo-*`](geo-filtering.md) and [`-bot-*`](bot-protection.md) flags. The
 middleware then tells your handlers what it found out in request headers,

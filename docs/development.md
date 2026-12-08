@@ -62,6 +62,7 @@ internal/bot/        bot score, categories, DNS verification of bots, proof-of-w
 e2e/                 end-to-end tests of the binary (build tag e2e)
 examples/backend/    echo server for local testing
 examples/library/    application that embeds PrismWAF with the prismwaf package
+examples/library-protections/  the same with geo filtering and bot protection
 examples/kubernetes/ PrismWAF as a sidecar in a Deployment
 examples/compose/    PrismWAF in front of an application with Docker Compose
 Dockerfile           container image (distroless, non-root)
