@@ -16,6 +16,9 @@ prismwaf -backend http://127.0.0.1:3000 \
   -grpc-descriptor /etc/prismwaf/services.binpb
 ```
 
+For recommended configurations by use case, choosing limits, rollout and
+troubleshooting, see the [API protection guide](api-protection-guide.md).
+
 The built-in signatures and the [CRS](crs.md) still apply to every API
 request: API protection adds checks, it does not replace them. Rejected
 requests get `403 Forbidden` and an audit event with `reason` `api`, in a

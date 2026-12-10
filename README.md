@@ -129,6 +129,8 @@ http.ListenAndServe(":8080", waf.Middleware(mux))
 - [Geo filtering](docs/geo-filtering.md)
 - [API protection](docs/api-protection.md): OpenAPI validation, GraphQL
   limits, gRPC inspection
+  and the [guide](docs/api-protection-guide.md): use cases, recommended
+  configurations, troubleshooting
 - [Bot protection](docs/bot-protection.md) and the
   [guide](docs/bot-protection-guide.md): rollout, tuning, search engines
 - [Modes and audit log](docs/audit-log.md)
