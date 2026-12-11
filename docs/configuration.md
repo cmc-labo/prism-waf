@@ -111,10 +111,14 @@ A client is an IP address, or a `/64` network for IPv6. See
 | `-max-requests` | `0` (no limit) | Maximum requests in progress; more get `503` |
 | `-max-client-requests` | `0` (no limit) | Maximum requests in progress per client; more get `429` |
 | `-ban` | (none) | Ban clients whose requests are rejected `N` times per `WINDOW`, e.g. `100/1m`; their requests get `403` and their connections are closed |
-| `-ban-duration` | `10m` | How long a client is banned |
+| `-ban-duration` | `10m` | How long a client is banned by `-ban`, and by jails without a duration |
+| `-ban-jail` | (none) | A jail, as `NAME[:REASON,...]=N/WINDOW[ for DURATION]`, e.g. `attacks:signature,crs=5/10m for 1h`; repeatable |
+| `-ban-max-duration` | `0` (off) | Ban repeat offenders for twice as long each time, up to this, e.g. `168h` |
+| `-ban-state` | (none) | File to keep the ban list in across restarts |
+| `-ban-admin-listen` | (none) | Address of a separate listener to list, add and remove bans (`GET`, `POST`, `DELETE /bans`) |
 
 `-rate-limit-exempt` and `-rate-limit-max-clients` apply to them too. See
-[Denial of service protection](ddos.md).
+[Denial of service protection](ddos.md) and [Bans](bans.md).
 
 ## Business flow protection
 

@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -335,10 +337,135 @@ func TestDoSStartup(t *testing.T) {
 		{[]string{"-ban-duration", "1m"}, "-ban-duration requires -ban"},
 		{[]string{"-ban", "10/1m", "-ban-duration", "0s"}, "-ban-duration must be positive"},
 		{[]string{"-body-min-rate", "-5"}, "-body-min-rate must not be negative"},
+		{[]string{"-ban-jail", "attacks:sqli=5/1m"}, "unknown reason"},
+		{[]string{"-ban-jail", "attacks=5"}, "invalid -ban-jail"},
+		{[]string{"-ban", "10/1m", "-ban-jail", "default:bot=5/1m"}, "is the one of -ban"},
+		{[]string{"-ban-jail", "a=5/1m", "-ban-jail", "a:bot=5/1m"}, "two jails are named"},
+		{[]string{"-ban-jail", "a=5/1m for 2h", "-ban-max-duration", "1h"}, "-ban-max-duration 1h0m0s is shorter"},
+		{[]string{"-ban-state", "bans.json"}, "-ban-state requires -ban or -ban-jail"},
+		{[]string{"-ban-admin-listen", "127.0.0.1:0"}, "-ban-admin-listen requires -ban or -ban-jail"},
+		{[]string{"-ban-max-duration", "1h"}, "-ban-max-duration requires -ban or -ban-jail"},
+		{[]string{"-ban", "10/1m", "-ban-state", "/nonexistent/dir/bans.json"}, "-ban-state:"},
 	} {
 		out, err := runWAF(t, tc.args...)
 		if err == nil || !strings.Contains(out, tc.want) {
 			t.Errorf("%q: %v\n%s", tc.args, err, out)
 		}
+	}
+}
+
+// TestBanJail checks jails, longer bans for repeat offenders, the ban list
+// file and the administration listener.
+func TestBanJail(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "bans.json")
+	admin := freeAddr(t)
+	args := []string{"-rate-limit", "10/1m", "-ban-jail", "attacks:signature,crs=2/1m for 2s", "-ban-max-duration", "1h",
+		"-ban-state", state, "-ban-admin-listen", admin}
+	w := startWAF(t, wafOptions{args: args})
+	w.waitLog(t, "denial of service protection", `ban="attacks:crs,signature=2/1m for 2s"`)
+	w.waitLog(t, "ban list loaded", "bans=0")
+	// One client per address, so that requests reuse its connection: the
+	// new connections of a banned client are closed when they are
+	// accepted, which get reports as a nil response.
+	clients := map[string]*http.Client{}
+	get := func(src, path string) (*http.Response, string) {
+		t.Helper()
+		if clients[src] == nil {
+			clients[src] = httpFrom(src)
+		}
+		resp, err := clients[src].Get(w.URL + path)
+		if err != nil {
+			return nil, err.Error()
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, string(b)
+	}
+	code := func(resp *http.Response) int {
+		if resp == nil {
+			return 0
+		}
+		return resp.StatusCode
+	}
+	adminDo := func(method, query string) (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, "http://"+admin+"/bans"+query, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var v map[string]any
+		json.NewDecoder(resp.Body).Decode(&v)
+		return resp.StatusCode, v
+	}
+
+	// Rate limited requests do not count in the jail.
+	for range 12 {
+		get("127.0.0.3", "/")
+	}
+	if resp, _ := get("127.0.0.3", "/"); code(resp) != http.StatusTooManyRequests {
+		t.Errorf("rate limited client: %d", code(resp))
+	}
+	// Two attacks ban.
+	for range 2 {
+		if resp, _ := get("127.0.0.2", "/?q=<script>alert(1)</script>"); code(resp) != http.StatusForbidden || resp.Close {
+			t.Fatalf("attack: %d", code(resp))
+		}
+	}
+	resp, body := get("127.0.0.2", "/")
+	if code(resp) != http.StatusForbidden || !resp.Close {
+		t.Fatalf("banned client: %d %q", code(resp), body)
+	}
+	if resp, body := get("127.0.0.2", "/"); resp != nil {
+		t.Errorf("new connection of the banned client: %d %q", resp.StatusCode, body)
+	}
+	e := w.eventByID(t, eventIDRe.FindStringSubmatch(body)[1])
+	if e.Reason != "ban" || e.RateLimit.Jail != "attacks" || e.RateLimit.Rule != "2/1m for 2s" || e.RateLimit.BanCount != 1 || e.RateLimit.RetryAfter != 2 {
+		t.Errorf("ban event %+v", e.RateLimit)
+	}
+	status, v := adminDo("GET", "")
+	if bans := v["bans"].([]any); status != 200 || len(bans) != 1 || bans[0].(map[string]any)["client"] != "127.0.0.2/32" || bans[0].(map[string]any)["jail"] != "attacks" {
+		t.Errorf("GET /bans: %d %v", status, v)
+	}
+	// The second ban is twice as long.
+	time.Sleep(2100 * time.Millisecond)
+	for range 2 {
+		get("127.0.0.2", "/?q=<script>alert(1)</script>")
+	}
+	resp, body = get("127.0.0.2", "/")
+	if code(resp) != http.StatusForbidden {
+		t.Fatalf("banned again: %d %q", code(resp), body)
+	}
+	if e := w.eventByID(t, eventIDRe.FindStringSubmatch(body)[1]); e.RateLimit.BanCount != 2 || e.RateLimit.RetryAfter != 4 {
+		t.Errorf("second ban %+v", e.RateLimit)
+	}
+
+	// Bans by hand, and unbans.
+	if status, v := adminDo("POST", "?client=127.0.0.4&duration=1h"); status != 200 || v["jail"] != "manual" {
+		t.Fatalf("POST: %d %v", status, v)
+	}
+	if resp, _ := get("127.0.0.4", "/"); resp != nil {
+		t.Errorf("banned by hand: %d", resp.StatusCode)
+	}
+	w.waitLog(t, "client banned by hand", "client=127.0.0.4/32", "duration=1h")
+	if status, v := adminDo("DELETE", "?client=127.0.0.2"); status != 200 || v["unbanned"] != true {
+		t.Fatalf("DELETE: %d %v", status, v)
+	}
+	if resp, body := get("127.0.0.2", "/"); code(resp) != http.StatusOK {
+		t.Errorf("unbanned: %d %q", code(resp), body)
+	}
+
+	// The ban list survives a restart.
+	w.stop()
+	w.waitLog(t, "ban list saved", "bans=1")
+	w = startWAF(t, wafOptions{args: args})
+	w.waitLog(t, "ban list loaded", "bans=1")
+	clients = map[string]*http.Client{}
+	if resp, _ := get("127.0.0.4", "/"); resp != nil {
+		t.Errorf("after a restart: %d", resp.StatusCode)
+	}
+	if resp, body := get("127.0.0.2", "/"); code(resp) != http.StatusOK {
+		t.Errorf("unbanned client after a restart: %d %q", code(resp), body)
 	}
 }

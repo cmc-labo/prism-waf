@@ -243,6 +243,12 @@ func describeLimit(e *Event, withClient bool) string {
 		s += " " + l.Client
 	}
 	s += " " + what + " " + l.Rule
+	if l.Jail != "" && l.Jail != "default" {
+		s += " of jail " + l.Jail
+	}
+	if l.BanCount > 1 {
+		s += fmt.Sprintf(" (ban %d in a row)", l.BanCount)
+	}
 	if l.RetryAfter > 0 {
 		s += fmt.Sprintf("; retry after %ds", l.RetryAfter)
 	}

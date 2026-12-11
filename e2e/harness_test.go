@@ -286,6 +286,8 @@ type auditEvent struct {
 		Rule       string `json:"rule"`
 		Client     string `json:"client"`
 		RetryAfter int    `json:"retry_after"`
+		Jail       string `json:"jail"`
+		BanCount   int    `json:"ban_count"`
 	} `json:"rate_limit"`
 	Geo *struct {
 		List   string `json:"list"`

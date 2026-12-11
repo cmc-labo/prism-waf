@@ -19,6 +19,10 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
   slow POST), limit connections and requests in progress per client and
   in total, shed load with `503`, and ban clients that keep getting
   rejected ([details](docs/ddos.md))
+- **fail2ban-style bans**: jails that count rejections by reason (e.g. 5
+  attacks in 10 minutes ban for an hour), longer bans for repeat
+  offenders, a ban list kept across restarts, and an API to list, add and
+  remove bans ([details](docs/bans.md))
 - **Business flow protection**: stop password, code and coupon guessing by
   limiting failed attempts per client, and ID enumeration (scraping,
   broken object level authorization) by limiting distinct IDs per client
@@ -124,6 +128,8 @@ http.ListenAndServe(":8080", waf.Middleware(mux))
 - [Rate limiting](docs/rate-limiting.md)
 - [Denial of service protection](docs/ddos.md): timeouts, connection and
   concurrency limits, bans
+- [Bans](docs/bans.md): fail2ban-style jails, repeat offenders, the ban
+  list file and the administration API
 - [Business flow protection](docs/business-logic.md): failure and
   enumeration limits
 - [Geo filtering](docs/geo-filtering.md)

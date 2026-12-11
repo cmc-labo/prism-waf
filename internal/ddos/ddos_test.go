@@ -130,7 +130,7 @@ func TestFirstByteTimeoutTLS(t *testing.T) {
 }
 
 func TestConnectionLimits(t *testing.T) {
-	bans, _ := NewBans(BanConfig{Limit: 1, Window: time.Minute, Duration: time.Minute})
+	bans, _ := NewBans(BanConfig{Jails: []Jail{{Name: "default", Limit: 1, Window: time.Minute, Duration: time.Minute}}})
 	l, addr := serve(t, ListenerConfig{
 		MaxConns: 5, MaxConnsPerClient: 2,
 		Exempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.3/32")},
@@ -167,7 +167,7 @@ func TestConnectionLimits(t *testing.T) {
 
 	// Banned clients are refused, unless they are exempt.
 	for _, ip := range []string{"127.0.0.4", "127.0.0.3"} {
-		bans.Strike(httptest.NewRequest("GET", "/", nil), ip)
+		bans.Strike(httptest.NewRequest("GET", "/", nil), ip, "rate_limit")
 	}
 	e1.Close()
 	a2.Close()
@@ -197,7 +197,7 @@ func TestConnectionLimitsForget(t *testing.T) {
 }
 
 func TestBans(t *testing.T) {
-	b, err := NewBans(BanConfig{Limit: 3, Window: time.Minute, Duration: 10 * time.Minute, Exempt: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
+	b, err := NewBans(BanConfig{Jails: []Jail{{Name: "default", Limit: 3, Window: time.Minute, Duration: 10 * time.Minute}}, Exempt: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,15 +208,15 @@ func TestBans(t *testing.T) {
 	}
 	r := httptest.NewRequest("GET", "/", nil)
 	for i := range 2 {
-		if d := b.Strike(r, "192.0.2.1"); d.Banned {
+		if d := b.Strike(r, "192.0.2.1", "rate_limit"); d.Banned {
 			t.Fatalf("banned after %d strikes", i+1)
 		}
 	}
-	d := b.Strike(r, "192.0.2.1")
+	d := b.Strike(r, "192.0.2.1", "rate_limit")
 	if !d.Banned || !d.First || d.EventID == "" || d.RetryAfter != 10*time.Minute || d.Client != netip.MustParsePrefix("192.0.2.1/32") {
 		t.Fatalf("third strike: %+v", d)
 	}
-	if d2 := b.Strike(r, "192.0.2.1"); !d2.Banned || d2.First || d2.EventID != d.EventID {
+	if d2 := b.Strike(r, "192.0.2.1", "rate_limit"); !d2.Banned || d2.First || d2.EventID != d.EventID {
 		t.Errorf("strike during the ban: %+v", d2)
 	}
 	now = now.Add(time.Minute)
@@ -228,13 +228,13 @@ func TestBans(t *testing.T) {
 	}
 	// An IPv6 /64 is one client.
 	for range 3 {
-		b.Strike(r, "2001:db8::1")
+		b.Strike(r, "2001:db8::1", "rate_limit")
 	}
 	if c := b.Check("2001:db8::ffff"); !c.Banned || c.Client != netip.MustParsePrefix("2001:db8::/64") {
 		t.Errorf("same /64: %+v", c)
 	}
 	for range 10 {
-		b.Strike(r, "10.1.2.3")
+		b.Strike(r, "10.1.2.3", "rate_limit")
 	}
 	if c := b.Check("10.1.2.3"); c.Banned {
 		t.Error("exempt client banned")
@@ -249,11 +249,11 @@ func TestBans(t *testing.T) {
 }
 
 func TestBansFull(t *testing.T) {
-	b, _ := NewBans(BanConfig{Limit: 1, Window: time.Minute, Duration: time.Hour, MaxClients: 2})
+	b, _ := NewBans(BanConfig{Jails: []Jail{{Name: "default", Limit: 1, Window: time.Minute, Duration: time.Hour}}, MaxClients: 2})
 	r := httptest.NewRequest("GET", "/", nil)
-	b.Strike(r, "192.0.2.1")
-	b.Strike(r, "192.0.2.2")
-	if d := b.Strike(r, "192.0.2.3"); d.Banned {
+	b.Strike(r, "192.0.2.1", "rate_limit")
+	b.Strike(r, "192.0.2.2", "rate_limit")
+	if d := b.Strike(r, "192.0.2.3", "rate_limit"); d.Banned {
 		t.Error("banned beyond the maximum")
 	}
 	if !b.Check("192.0.2.1").Banned || b.Len() != 2 {
@@ -263,9 +263,9 @@ func TestBansFull(t *testing.T) {
 
 func TestNewBans(t *testing.T) {
 	for _, cfg := range []BanConfig{
-		{Limit: 1, Window: time.Minute},
-		{Limit: 0, Window: time.Minute, Duration: time.Minute},
-		{Limit: 1, Window: time.Minute, Duration: time.Minute, MaxClients: -1},
+		{Jails: []Jail{{Name: "default", Limit: 1, Window: time.Minute}}},
+		{Jails: []Jail{{Name: "default", Limit: 0, Window: time.Minute, Duration: time.Minute}}},
+		{Jails: []Jail{{Name: "default", Limit: 1, Window: time.Minute, Duration: time.Minute}}, MaxClients: -1},
 	} {
 		if _, err := NewBans(cfg); err == nil {
 			t.Errorf("NewBans(%+v) succeeded", cfg)

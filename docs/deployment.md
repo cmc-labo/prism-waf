@@ -100,7 +100,7 @@ followed by the flag name in upper case, with `-` replaced by `_`.
   so that a misspelled option is not silently ignored. Invalid values are
   reported with the variable's name.
 - Options set with variables are validated like flags; error messages name
-  the flag, e.g. `-ban-duration requires -ban`.
+  the flag, e.g. `-ban-duration requires -ban or -ban-jail`.
 - **Secrets** are passed as files (`-bot-secret-file`,
   `-bot-captcha-secret-file`, `-tls-key`), not as values, so that they do
   not appear in the environment of the process.
@@ -156,6 +156,9 @@ client ─▶ load balancer / ingress ─▶ Service :80 ─▶ pod ┌ PrismWAF
   each PrismWAF's memory. With 4 replicas behind a load balancer that
   spreads a client's requests, a client gets up to 4 × the limit; divide
   the limits by the number of replicas, or keep clients on one replica.
+  To keep [bans](bans.md) across restarts, give each pod its own
+  `-ban-state` file on a volume (e.g. a StatefulSet); pods must not share
+  one file.
 - **Shared keys.** Give every replica the same `-bot-secret-file` from a
   Secret, so that bot clearance cookies are valid on all of them.
 - **Audit log.** Events go to standard output and so to the container

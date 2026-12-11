@@ -910,14 +910,22 @@ interface.
 | `TestConnectionLimits` | `-max-conns-per-ip 2`: the third connection of an address is closed, another address is not limited; `-max-conns 4`: the fifth is closed; a closed connection makes room; the operational log names the reason; connections of a trusted proxy are not limited per address |
 | `TestConcurrencyLimits` | With two slow requests of a client and one of another in progress, the client gets `429` with a `concurrency` event, everyone else `503` without an event ID and a warning in the log; after the slow requests, requests pass again |
 | `TestBan` | `-rate-limit 2/1m -ban 3/1m -ban-duration 2s`: after three `429`, the client gets `403` with `Connection: close` and one `ban` event; its new connections are closed when accepted; another client is served; after 2 s the rate limit applies again |
-| `TestDoSStartup` | Negative limits, an invalid `-ban`, `-ban-duration` without `-ban` or of zero, and a negative `-body-min-rate` are rejected at startup |
+| `TestBanJail` | `-rate-limit 10/1m -ban-jail "attacks:signature,crs=2/1m for 2s" -ban-max-duration 1h -ban-state ... -ban-admin-listen ...`: rate-limited requests do not count; two attacks ban, with a `ban` event of jail `attacks`; new connections of the banned client are closed; `GET /bans` lists it; the next ban lasts 4 s with `ban_count` 2; a ban by hand with `POST /bans` and an unban with `DELETE /bans` take effect; after a restart, the ban by hand is loaded from the file and the unbanned client is served |
+| `TestDoSStartup` | Negative limits, an invalid `-ban`, `-ban-duration` without `-ban` or of zero, and a negative `-body-min-rate` are rejected at startup; so are invalid jails, a jail with an unknown reason, two jails of one name, a jail named like the one of `-ban`, a jail longer than `-ban-max-duration`, `-ban-state`, `-ban-admin-listen` and `-ban-max-duration` without jails, and a `-ban-state` in a missing directory |
 
 The unit tests in `internal/ddos` check the listener against a Go
 `http.Server` with h2c, as PrismWAF runs it, and with TLS; the limits of
 connections, bans and requests in progress with exempt clients; and the
 body timeout with slow, timely and pausing bodies, including a response
-that takes longer than the deadline after the body. `internal/waf` tests
-the responses, the audit events and detection mode.
+that takes longer than the deadline after the body. Their ban tests
+(`internal/ddos/ban_test.go`) check the jail syntax, that jails count
+their reasons only and the longest ban wins, the doubling of repeat
+offenders' bans up to the maximum and when they are forgotten, bans by
+hand and unbans, saving and loading the ban list (ended and exempt bans
+dropped, invalid files refused, atomic files of mode `0600`), the saver
+and the administration API. `internal/waf` tests the responses, the audit
+events and detection mode, jails through the middleware and rejected gRPC
+calls counting towards bans.
 
 ### Results
 
@@ -963,6 +971,15 @@ the code was restored:
 | Banned clients' connections accepted | Unit, E2E |
 | Bans that never end | Unit, E2E |
 | Every rejection during a ban logged as a new ban | Unit |
+| Jails counting every reason | Unit |
+| The first jail over its rate banning instead of the longest | Unit |
+| Counts not reset by a ban (a ban shorter than the window bans again after one rejection) | Unit, E2E |
+| Rejections during a ban counted | Unit |
+| Repeat offenders' bans not doubled | Unit, E2E |
+| Strikes kept by `DELETE /bans` | Unit |
+| Bans of now exempt clients loaded from the file | Unit |
+| Rejected gRPC messages not counted | Unit |
+| Clients banned in detection mode (for slow requests) | Unit |
 | No maximum number of bans | Unit |
 | No limit of requests in progress per client | Unit, E2E |
 | No total limit of requests in progress | Unit, E2E |

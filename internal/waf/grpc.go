@@ -30,9 +30,15 @@ var errCallBlocked = context.Canceled
 // aborted: if the backend has not answered yet, the client gets a gRPC
 // status like any blocked call; otherwise the status ends the response
 // that has started.
-func serveGRPC(w http.ResponseWriter, r *http.Request, next http.Handler, cfg Config, logger *slog.Logger, protocol grpc.Protocol, codec grpc.Codec) {
+//
+// strike counts a rejection towards the bans.
+func serveGRPC(w http.ResponseWriter, r *http.Request, next http.Handler, cfg Config, logger *slog.Logger, protocol grpc.Protocol, codec grpc.Codec,
+	strike func(code int, reason string)) {
 	detect := cfg.Mode == ModeDetect
-	block := func(code int, eventID string) { blockResponse(w, r, cfg, protocol, code, eventID) }
+	block := func(code int, reason, eventID string) {
+		blockResponse(w, r, cfg, protocol, code, eventID)
+		strike(code, reason)
+	}
 
 	violation, md := cfg.GRPC.CheckMethod(r.URL.Path)
 	if violation != "" {
@@ -42,14 +48,14 @@ func serveGRPC(w http.ResponseWriter, r *http.Request, next http.Handler, cfg Co
 		}
 		id := logAPIEvent(cfg, logger, r, &audit.API{Protocol: "grpc", Violation: violation, Operation: r.URL.Path, Message: message})
 		if !detect {
-			block(http.StatusForbidden, id)
+			block(http.StatusForbidden, "api", id)
 			return
 		}
 	}
 	if m := cfg.Inspector.InspectHead(r); m != nil {
 		id := logEvent(cfg, logger, r, "signature", m)
 		if !detect {
-			block(http.StatusForbidden, id)
+			block(http.StatusForbidden, "signature", id)
 			return
 		}
 	}
@@ -67,11 +73,11 @@ func serveGRPC(w http.ResponseWriter, r *http.Request, next http.Handler, cfg Co
 	r = r.WithContext(ctx)
 	call := &grpcCall{}
 	r.Body = grpc.NewReader(r.Body, protocol, r.Header.Get("Grpc-Encoding"), int(cfg.Inspector.maxBodySize), func(msg grpc.Message) error {
-		code, id := inspectMessage(cfg, logger, r, codec, input, msg)
+		code, reason, id := inspectMessage(cfg, logger, r, codec, input, msg)
 		if id == "" || detect {
 			return nil
 		}
-		call.status, call.eventID = code, id
+		call.status, call.reason, call.eventID = code, reason, id
 		call.blocked.Store(true)
 		// Stop the backend's response too.
 		cancel()
@@ -92,6 +98,7 @@ func serveGRPC(w http.ResponseWriter, r *http.Request, next http.Handler, cfg Co
 	if !call.blocked.Load() {
 		return
 	}
+	strike(call.status, call.reason)
 	message := http.StatusText(call.status) + "; event ID: " + call.eventID
 	if !gw.wroteHeader {
 		clear(w.Header())
@@ -102,20 +109,20 @@ func serveGRPC(w http.ResponseWriter, r *http.Request, next http.Handler, cfg Co
 }
 
 // inspectMessage inspects a message of a gRPC request stream. It returns
-// the HTTP status for a message that must be blocked, and the ID of its
-// audit event, or "".
-func inspectMessage(cfg Config, logger *slog.Logger, r *http.Request, codec grpc.Codec, input protoreflect.MessageDescriptor, msg grpc.Message) (int, string) {
+// the HTTP status for a message that must be blocked, the reason and the
+// ID of its audit event, or "".
+func inspectMessage(cfg Config, logger *slog.Logger, r *http.Request, codec grpc.Codec, input protoreflect.MessageDescriptor, msg grpc.Message) (int, string, string) {
 	switch {
 	case msg.Err != nil:
 		violation := grpc.ViolationInvalidMessage
 		if errors.Is(msg.Err, grpc.ErrUnsupportedEncoding) {
 			violation = grpc.ViolationEncoding
 		}
-		return http.StatusForbidden, logAPIEvent(cfg, logger, r, &audit.API{
+		return http.StatusForbidden, "api", logAPIEvent(cfg, logger, r, &audit.API{
 			Protocol: "grpc", Violation: violation, Operation: r.URL.Path, Message: msg.Err.Error(),
 		})
 	case msg.TooLarge:
-		return http.StatusRequestEntityTooLarge, logEvent(cfg, logger, r, "body_too_large", nil)
+		return http.StatusRequestEntityTooLarge, "body_too_large", logEvent(cfg, logger, r, "body_too_large", nil)
 	}
 
 	prefix := "[" + strconv.Itoa(msg.Index) + "]"
@@ -142,23 +149,23 @@ func inspectMessage(cfg Config, logger *slog.Logger, r *http.Request, codec grpc
 	}
 	switch {
 	case m != nil:
-		return http.StatusForbidden, logEvent(cfg, logger, r, "signature", m)
+		return http.StatusForbidden, "signature", logEvent(cfg, logger, r, "signature", m)
 	case errors.Is(err, grpc.ErrInvalidMessage):
-		return http.StatusForbidden, logAPIEvent(cfg, logger, r, &audit.API{
+		return http.StatusForbidden, "api", logAPIEvent(cfg, logger, r, &audit.API{
 			Protocol: "grpc", Violation: grpc.ViolationInvalidMessage, Operation: r.URL.Path,
 			Message: "message " + strconv.Itoa(msg.Index) + ": " + err.Error(),
 		})
 	}
-	return 0, ""
+	return 0, "", ""
 }
 
 // grpcCall is the state of a gRPC call, shared between the handler and the
 // transport that reads the request stream.
 type grpcCall struct {
-	// status and eventID are set before blocked.
-	status  int
-	eventID string
-	blocked atomic.Bool
+	// status, reason and eventID are set before blocked.
+	status          int
+	reason, eventID string
+	blocked         atomic.Bool
 }
 
 // grpcWriter drops the response of a blocked call, so that the handler can

@@ -523,3 +523,12 @@ func (l *Limiter) Len() int {
 	}
 	return n
 }
+
+// Forget removes the state of a client, as returned in Decision.Client,
+// which then has its full allowance again.
+func (l *Limiter) Forget(key netip.Prefix) {
+	sh := l.shard(key)
+	sh.mu.Lock()
+	delete(sh.clients, key)
+	sh.mu.Unlock()
+}

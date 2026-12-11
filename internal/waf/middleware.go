@@ -88,9 +88,9 @@ type Config struct {
 	// reflection service and allows every other method.
 	GRPC *grpc.Guard
 	// Bans, if set, rejects every request of clients that were rejected
-	// too often, first, and counts the rejections of each client. Requests
-	// are only rejected in ModeBlock, so clients are not banned in
-	// ModeDetect.
+	// too often, first, and counts the rejections of each client, by
+	// reason. Clients are not banned in ModeDetect, not even for slow
+	// requests, which are rejected in both modes.
 	Bans *ddos.Bans
 	// Concurrency, if set, limits the requests in progress, in total and
 	// per client, before any other check but bans.
@@ -187,14 +187,18 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 		// failures if needed.
 		forward := next
 		clientIP := cfg.TrustedProxies.ClientIP(r)
-		block := func(code int, eventID string) {
-			blockResponse(w, r, cfg, protocol, code, eventID)
-			// Errors of PrismWAF are not the client's fault.
-			if cfg.Bans != nil && code < 500 {
-				if d := cfg.Bans.Strike(r, clientIP); d.First {
+		// strike counts a rejection towards the bans. Errors of PrismWAF
+		// are not the client's fault.
+		strike := func(code int, reason string) {
+			if cfg.Bans != nil && code < 500 && !detect {
+				if d := cfg.Bans.Strike(r, clientIP, reason); d.First {
 					logBanEvent(cfg, logger, r, d)
 				}
 			}
+		}
+		block := func(code int, reason, eventID string) {
+			blockResponse(w, r, cfg, protocol, code, eventID)
+			strike(code, reason)
 		}
 
 		// Banned clients first: rejecting them is the cheapest. The
@@ -229,7 +233,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 				}
 				if !detect {
 					w.Header().Set("Retry-After", "1")
-					block(http.StatusTooManyRequests, d.EventID)
+					block(http.StatusTooManyRequests, "concurrency", d.EventID)
 					return
 				}
 			}
@@ -252,7 +256,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 					logGeoEvent(cfg, logger, r, d)
 				}
 				if !detect {
-					block(http.StatusForbidden, d.EventID)
+					block(http.StatusForbidden, "geo", d.EventID)
 					return
 				}
 			}
@@ -271,7 +275,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 				}
 				if !detect {
 					w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(d.RetryAfter)))
-					block(http.StatusTooManyRequests, d.EventID)
+					block(http.StatusTooManyRequests, "rate_limit", d.EventID)
 					return
 				}
 			}
@@ -288,7 +292,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 				}
 				if !detect {
 					w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(d.RetryAfter)))
-					block(http.StatusTooManyRequests, d.EventID)
+					block(http.StatusTooManyRequests, d.Reason, d.EventID)
 					return
 				}
 			}
@@ -317,7 +321,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 					return
 				case d.Action == bot.Challenge, d.Action == bot.Block:
 					// A gRPC client cannot run a challenge.
-					block(http.StatusForbidden, d.EventID)
+					block(http.StatusForbidden, "bot", d.EventID)
 					return
 				}
 			}
@@ -329,7 +333,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 		}
 
 		if protocol != grpc.None {
-			serveGRPC(w, r, forward, cfg, logger, protocol, codec)
+			serveGRPC(w, r, forward, cfg, logger, protocol, codec, strike)
 			return
 		}
 
@@ -340,7 +344,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 			bodyRead = false
 			id := logEvent(cfg, logger, r, "body_too_large", nil)
 			if !detect {
-				block(http.StatusRequestEntityTooLarge, id)
+				block(http.StatusRequestEntityTooLarge, "body_too_large", id)
 				return
 			}
 		case errors.Is(err, ErrUnsupportedEncoding), errors.Is(err, ErrInvalidEncoding):
@@ -352,14 +356,14 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 			}
 			id := logEvent(cfg, logger, r, reason, nil)
 			if !detect {
-				block(code, id)
+				block(code, reason, id)
 				return
 			}
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			// The body cannot be forwarded either.
 			id := logSlowRequest(cfg, logger, r)
 			w.Header().Set("Connection", "close")
-			block(http.StatusRequestTimeout, id)
+			block(http.StatusRequestTimeout, "slow_request", id)
 			return
 		case err != nil:
 			logger.Error("failed to inspect request", "remote_addr", r.RemoteAddr, "error", err)
@@ -368,7 +372,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 		case m != nil:
 			id := logEvent(cfg, logger, r, "signature", m)
 			if !detect {
-				block(http.StatusForbidden, id)
+				block(http.StatusForbidden, "signature", id)
 				return
 			}
 			forward.ServeHTTP(w, r)
@@ -379,7 +383,7 @@ func Middleware(next http.Handler, cfg Config) http.Handler {
 		// large (in ModeDetect).
 		if bodyRead {
 			if id := checkAPI(cfg, logger, r); id != "" && !detect {
-				block(http.StatusForbidden, id)
+				block(http.StatusForbidden, "api", id)
 				return
 			}
 		}
@@ -487,7 +491,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // inspectCRS inspects a request with the CRS and reports whether it may
 // be forwarded; otherwise it has been answered.
-func inspectCRS(cfg Config, logger *slog.Logger, r *http.Request, body []byte, block func(int, string)) bool {
+func inspectCRS(cfg Config, logger *slog.Logger, r *http.Request, body []byte, block func(code int, reason, eventID string)) bool {
 	detect := cfg.Mode == ModeDetect
 	id := audit.NewID()
 	res, err := cfg.CRS.Inspect(r, body, cfg.TrustedProxies.ClientIP(r), id)
@@ -497,13 +501,13 @@ func inspectCRS(cfg Config, logger *slog.Logger, r *http.Request, body []byte, b
 		// error.
 		logger.Error("CRS inspection failed", "remote_addr", r.RemoteAddr, "event_id", id, "error", err)
 		if !detect {
-			block(http.StatusInternalServerError, id)
+			block(http.StatusInternalServerError, "crs", id)
 			return false
 		}
 	case res != nil:
 		logCRSEvent(cfg, logger, r, id, res)
 		if !detect {
-			block(res.Status, id)
+			block(res.Status, "crs", id)
 			return false
 		}
 	}
@@ -749,9 +753,11 @@ func alertClient(clientIP string) netip.Prefix {
 func logBanEvent(cfg Config, logger *slog.Logger, r *http.Request, d ddos.BanDecision) {
 	e := newEvent(cfg, r, d.EventID, "ban", nil)
 	e.RateLimit = &audit.RateLimit{
-		Rule:       cfg.Bans.Rule(),
+		Rule:       d.Rule,
 		Client:     d.Client.String(),
 		RetryAfter: retryAfterSeconds(d.RetryAfter),
+		Jail:       d.Jail,
+		BanCount:   d.Count,
 	}
 	writeEvent(cfg, logger, r, e)
 }

@@ -128,6 +128,10 @@ type RateLimit struct {
 	// RetryAfter is the number of seconds until the client may send the
 	// next request.
 	RetryAfter int `json:"retry_after"`
+	// Jail is the jail that banned the client, in ban events, and
+	// BanCount the number of its bans in a row with -ban-max-duration.
+	Jail     string `json:"jail,omitempty"`
+	BanCount int    `json:"ban_count,omitempty"`
 }
 
 // CRS describes an OWASP CRS detection.

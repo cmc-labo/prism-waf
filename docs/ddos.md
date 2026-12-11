@@ -10,7 +10,7 @@ connections, requests in progress and time. PrismWAF limits these too:
 | Sending a request body byte by byte (slow POST, R.U.D.Y.) | Minimum rate of request bodies (`-body-timeout`, `-body-min-rate`) | 20 s, then 500 bytes/s |
 | Opening many connections from one address | Connections per client and in total (`-max-conns-per-ip`, `-max-conns`) | Off |
 | Many slow requests at once, e.g. to an expensive search, which tie up the backend's workers | Requests in progress per client and in total (`-max-client-requests`, `-max-requests`) | Off |
-| Clients that keep attacking after they are rejected | Temporary bans (`-ban`, `-ban-duration`) | Off |
+| Clients that keep attacking after they are rejected | [Bans in the style of fail2ban](bans.md): jails per reason, longer bans for repeat offenders, a ban list kept across restarts, an administration API (`-ban`, `-ban-jail`, …) | Off |
 
 ```sh
 prismwaf -backend http://127.0.0.1:3000 \
@@ -50,6 +50,10 @@ not apply to the proxies, and the other limits count the clients in
 | `-max-client-requests` | `0` (no limit) | Maximum requests in progress per client; more get `429` |
 | `-ban` | (none) | Ban clients whose requests are rejected `N` times per `WINDOW`, e.g. `100/1m` |
 | `-ban-duration` | `10m` | How long a client is banned |
+| `-ban-jail` | (none) | A jail that counts rejections of some reasons only, e.g. `attacks:signature,crs=5/10m for 1h`; repeatable. See [Bans](bans.md) |
+| `-ban-max-duration` | `0` (off) | Ban repeat offenders for twice as long each time, up to this |
+| `-ban-state` | (none) | File to keep the ban list in across restarts |
+| `-ban-admin-listen` | (none) | Listener to list, add and remove bans |
 | `-rate-limit-exempt` | (none) | Clients that are never limited per client or banned |
 | `-rate-limit-max-clients` | `100000` | Maximum number of clients tracked at once, also by bans |
 
@@ -144,6 +148,13 @@ banned.
 The ban starts with one audit event; the requests rejected during the ban
 share its ID and are not logged.
 
+`-ban` is the simplest form of [fail2ban-style bans](bans.md). With
+`-ban-jail`, jails count only some rejections, e.g. 5 attacks in 10
+minutes ban for an hour while 300 rate-limited requests ban for 10
+minutes. `-ban-max-duration` bans repeat offenders for longer,
+`-ban-state` keeps the bans across restarts and `-ban-admin-listen` lists,
+adds and removes them.
+
 ## Order of processing
 
 1. Connection limits and bans of TCP peers, when a connection is accepted.
@@ -170,7 +181,7 @@ Like the rate limits, `concurrency` and `ban` events have their details in
 `rate_limit`:
 
 ```json
-{"reason": "ban", "rate_limit": {"rule": "300/1m for 10m", "client": "198.51.100.7/32", "retry_after": 600}, "...": "..."}
+{"reason": "ban", "rate_limit": {"rule": "300/1m for 10m", "client": "198.51.100.7/32", "retry_after": 600, "jail": "default", "ban_count": 1}, "...": "..."}
 {"reason": "concurrency", "rate_limit": {"rule": "20 in progress", "client": "198.51.100.7/32", "retry_after": 1}, "...": "..."}
 ```
 

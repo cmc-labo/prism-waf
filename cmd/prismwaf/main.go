@@ -75,7 +75,11 @@ func main() {
 	flag.IntVar(&cfg.maxRequests, "max-requests", 0, "maximum requests in progress; more get 503; 0 means no limit")
 	flag.IntVar(&cfg.maxClientRequests, "max-client-requests", 0, "maximum requests in progress per client; more get 429; 0 means no limit")
 	flag.StringVar(&cfg.ban, "ban", "", `ban clients whose requests are rejected N times per WINDOW, e.g. "100/1m": all their requests get 403 and their connections are closed for -ban-duration`)
-	flag.DurationVar(&cfg.banDuration, "ban-duration", 10*time.Minute, "how long a client is banned by -ban")
+	flag.DurationVar(&cfg.banDuration, "ban-duration", 10*time.Minute, "how long a client is banned by -ban, and by a -ban-jail without a duration")
+	flag.Var(&cfg.banJails, "ban-jail", `ban clients whose requests are rejected for given reasons N times per WINDOW, as "NAME[:REASON,...]=N/WINDOW[ for DURATION]", e.g. "attacks:signature,crs,api=5/10m for 1h"; reasons are audit event reasons; repeatable`)
+	flag.DurationVar(&cfg.banMaxDuration, "ban-max-duration", 0, `ban repeat offenders for longer: each ban of a client doubles its previous one, up to this, e.g. "168h" for a week; 0 disables`)
+	flag.StringVar(&cfg.banState, "ban-state", "", "file to keep the ban list in, so that bans survive restarts; saved every 10s and at shutdown")
+	flag.StringVar(&cfg.banAdminListen, "ban-admin-listen", "", `address of a separate listener to list, add and remove bans (GET /bans, POST /bans?client=IP&duration=24h, DELETE /bans?client=IP), e.g. "127.0.0.1:9092"`)
 	flag.StringVar(&cfg.geoDB, "geo-db", "", "MaxMind DB file to look up the country of clients in (GeoLite2 or GeoIP2 Country or City, DB-IP IP to Country, IPinfo Lite); reloaded when it changes")
 	flag.StringVar(&cfg.geoAllow, "geo-allow", "", `comma-separated ISO 3166-1 country codes to allow, e.g. "JP,US"; requests from other countries get 403 ("XX" is unknown)`)
 	flag.StringVar(&cfg.geoBlock, "geo-block", "", `comma-separated ISO 3166-1 country codes to block with 403, e.g. "CN,RU" ("XX" is unknown)`)
@@ -206,6 +210,10 @@ type config struct {
 	maxClientRequests         int
 	ban                       string
 	banDuration               time.Duration
+	banJails                  stringList
+	banMaxDuration            time.Duration
+	banState                  string
+	banAdminListen            string
 	geoDB                     string
 	geoAllow                  string
 	geoBlock                  string
@@ -360,17 +368,58 @@ func (c config) validateDoS() error {
 	if c.maxConns < 0 || c.maxConnsPerIP < 0 || c.maxRequests < 0 || c.maxClientRequests < 0 {
 		return errors.New("-max-conns, -max-conns-per-ip, -max-requests and -max-client-requests must not be negative")
 	}
-	if c.ban != "" {
-		if _, _, err := ratelimit.ParseRate(c.ban); err != nil {
-			return fmt.Errorf("invalid -ban: %w", err)
-		}
+	if c.bansEnabled() {
 		if c.banDuration <= 0 {
 			return errors.New("-ban-duration must be positive")
 		}
-	} else if slices.Contains(c.setFlags, "ban-duration") {
-		return errors.New("-ban-duration requires -ban")
+		if c.banMaxDuration < 0 {
+			return errors.New("-ban-max-duration must not be negative")
+		}
+		jails, err := c.jails()
+		if err != nil {
+			return err
+		}
+		for _, j := range jails {
+			if c.banMaxDuration > 0 && j.Duration > c.banMaxDuration {
+				return fmt.Errorf("-ban-max-duration %s is shorter than the ban duration of jail %q (%s)", c.banMaxDuration, j.Name, j.Duration)
+			}
+		}
+	} else {
+		for _, f := range []string{"ban-duration", "ban-max-duration", "ban-state", "ban-admin-listen"} {
+			if slices.Contains(c.setFlags, f) {
+				return fmt.Errorf("-%s requires -ban or -ban-jail", f)
+			}
+		}
 	}
 	return nil
+}
+
+func (c config) bansEnabled() bool { return c.ban != "" || len(c.banJails) > 0 }
+
+// jails returns the jails of -ban and -ban-jail.
+func (c config) jails() ([]ddos.Jail, error) {
+	var jails []ddos.Jail
+	if c.ban != "" {
+		limit, window, err := ratelimit.ParseRate(c.ban)
+		if err != nil {
+			return nil, fmt.Errorf("invalid -ban: %w", err)
+		}
+		jails = append(jails, ddos.Jail{Name: ddos.DefaultJail, Limit: limit, Window: window, Duration: c.banDuration})
+	}
+	for _, v := range c.banJails {
+		j, err := ddos.ParseJail(v, c.banDuration)
+		if err != nil {
+			return nil, fmt.Errorf("invalid -ban-jail: %w", err)
+		}
+		if slices.ContainsFunc(jails, func(o ddos.Jail) bool { return o.Name == j.Name }) {
+			if j.Name == ddos.DefaultJail && c.ban != "" {
+				return nil, fmt.Errorf("invalid -ban-jail %q: the jail %q is the one of -ban", v, j.Name)
+			}
+			return nil, fmt.Errorf("invalid -ban-jail %q: two jails are named %q", v, j.Name)
+		}
+		jails = append(jails, j)
+	}
+	return jails, nil
 }
 
 func (c config) abuseEnabled() bool { return len(c.failureLimits) > 0 || len(c.enumerationLimits) > 0 }
@@ -686,8 +735,8 @@ func (c config) validate() error {
 			return errors.New("-health-check-interval and -health-check-timeout must be positive")
 		}
 	}
-	if !c.rateLimitEnabled() && !c.abuseEnabled() && c.ban == "" && c.maxConnsPerIP == 0 && c.maxClientRequests == 0 && c.rateLimitExempt != "" {
-		return errors.New("-rate-limit-exempt requires -rate-limit, -rate-limit-path, -failure-limit, -enumeration-limit, -ban, -max-conns-per-ip or -max-client-requests")
+	if !c.rateLimitEnabled() && !c.abuseEnabled() && !c.bansEnabled() && c.maxConnsPerIP == 0 && c.maxClientRequests == 0 && c.rateLimitExempt != "" {
+		return errors.New("-rate-limit-exempt requires -rate-limit, -rate-limit-path, -failure-limit, -enumeration-limit, -ban, -ban-jail, -max-conns-per-ip or -max-client-requests")
 	}
 	if _, err := c.rateLimitRules(); err != nil {
 		return err
@@ -1065,13 +1114,24 @@ func run(cfg config, logger *slog.Logger) error {
 		return err
 	}
 	var bans *ddos.Bans
-	if cfg.ban != "" {
-		limit, window, _ := ratelimit.ParseRate(cfg.ban)
+	if cfg.bansEnabled() {
+		jails, _ := cfg.jails()
 		if bans, err = ddos.NewBans(ddos.BanConfig{
-			Limit: limit, Window: window, Duration: cfg.banDuration,
+			Jails: jails, MaxDuration: cfg.banMaxDuration,
 			Exempt: dosExempt, MaxClients: cfg.rateLimitMaxClients, Logger: logger,
 		}); err != nil {
 			return err
+		}
+		if cfg.banState != "" {
+			n, err := bans.LoadFile(cfg.banState)
+			if err != nil {
+				return fmt.Errorf("-ban-state: %w", err)
+			}
+			// Fail now rather than at the first save.
+			if err := bans.SaveFile(cfg.banState); err != nil {
+				return fmt.Errorf("-ban-state: %w", err)
+			}
+			logger.Info("ban list loaded", "file", cfg.banState, "bans", n)
 		}
 	}
 	var concurrency *ddos.Concurrency
@@ -1430,6 +1490,21 @@ func run(cfg config, logger *slog.Logger) error {
 		probeSrv = &http.Server{Handler: probe, ReadHeaderTimeout: 10 * time.Second, ErrorLog: httpErrorLog}
 		go probeSrv.Serve(ln)
 	}
+	var banAdminSrv *http.Server
+	if bans != nil && cfg.banAdminListen != "" {
+		ln, err := net.Listen("tcp", cfg.banAdminListen)
+		if err != nil {
+			for _, l := range listeners {
+				l.Close()
+			}
+			if probeSrv != nil {
+				probeSrv.Close()
+			}
+			return err
+		}
+		banAdminSrv = &http.Server{Handler: bans.AdminHandler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: httpErrorLog}
+		go banAdminSrv.Serve(ln)
+	}
 	var cacheAdminSrv *http.Server
 	if responseCache != nil && cfg.cacheAdminListen != "" {
 		ln, err := net.Listen("tcp", cfg.cacheAdminListen)
@@ -1439,6 +1514,9 @@ func run(cfg config, logger *slog.Logger) error {
 			}
 			if probeSrv != nil {
 				probeSrv.Close()
+			}
+			if banAdminSrv != nil {
+				banAdminSrv.Close()
 			}
 			return err
 		}
@@ -1474,6 +1552,9 @@ func run(cfg config, logger *slog.Logger) error {
 	if acmeManager != nil {
 		go acmeManager.Run(ctx)
 	}
+	if bans != nil && cfg.banState != "" {
+		go bans.RunSaver(ctx, cfg.banState, 10*time.Second)
+	}
 	probe.ready.Store(true)
 
 	var runErr error
@@ -1496,6 +1577,18 @@ func run(cfg config, logger *slog.Logger) error {
 	}
 	if cacheAdminSrv != nil {
 		cacheAdminSrv.Shutdown(shutdownCtx)
+	}
+	if banAdminSrv != nil {
+		banAdminSrv.Shutdown(shutdownCtx)
+	}
+	// After the servers, so that the bans of their last requests are
+	// kept.
+	if bans != nil && cfg.banState != "" {
+		if err := bans.SaveFile(cfg.banState); err != nil {
+			logger.Error("failed to save the ban list", "file", cfg.banState, "error", err)
+		} else {
+			logger.Info("ban list saved", "file", cfg.banState, "bans", len(bans.List()))
+		}
 	}
 	// Last, so that probes see the shutdown.
 	if probeSrv != nil {
