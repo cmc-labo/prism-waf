@@ -496,6 +496,10 @@ func inspectCRS(cfg Config, logger *slog.Logger, r *http.Request, body []byte, b
 	id := audit.NewID()
 	res, err := cfg.CRS.Inspect(r, body, cfg.TrustedProxies.ClientIP(r), id)
 	switch {
+	case err != nil && r.Context().Err() != nil:
+		// The client went away while the request waited for its turn:
+		// nobody is left to answer, and it is not the client's fault.
+		return false
 	case err != nil:
 		// Fail closed: an attack must not pass because of an engine
 		// error.

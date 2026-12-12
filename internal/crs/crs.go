@@ -9,12 +9,14 @@
 package crs
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -76,11 +78,20 @@ type Config struct {
 	// MaxBodySize is the request body size limit, which the caller has
 	// already enforced. Zero means 128 KiB.
 	MaxBodySize int64
+	// MaxConcurrent is the largest number of requests inspected at the
+	// same time; the others wait for their turn. Coraza keeps tens of
+	// kilobytes per argument until a request has been inspected, e.g.
+	// 40 MB for 1000 arguments, so that many concurrent requests with large bodies could
+	// exhaust the memory, while inspecting more requests than there are
+	// CPUs does not inspect them any faster. Zero means GOMAXPROCS.
+	MaxConcurrent int
 }
 
 // Engine inspects requests with the CRS. It is safe for concurrent use.
 type Engine struct {
 	waf coraza.WAF
+	// slots holds a value for each request being inspected.
+	slots chan struct{}
 }
 
 // New loads the CRS.
@@ -106,6 +117,12 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.MaxBodySize <= 0 {
 		cfg.MaxBodySize = 128 << 10
 	}
+	if cfg.MaxConcurrent == 0 {
+		cfg.MaxConcurrent = runtime.GOMAXPROCS(0)
+	}
+	if cfg.MaxConcurrent < 1 {
+		return nil, fmt.Errorf("crs: concurrency limit %d must be positive", cfg.MaxConcurrent)
+	}
 	directives, err := buildDirectives(cfg)
 	if err != nil {
 		return nil, err
@@ -130,7 +147,7 @@ func New(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("crs: loading rules: %w", ruleFileError(err, append(cfg.RulesBefore, cfg.RulesAfter...)))
 	}
-	return &Engine{waf: w}, nil
+	return &Engine{waf: w, slots: make(chan struct{}, cfg.MaxConcurrent)}, nil
 }
 
 func buildDirectives(cfg Config) (string, error) {
@@ -252,8 +269,16 @@ type Result struct {
 // Inspect checks r, whose body is passed separately as it has already
 // been read; body is nil if it is not available. clientIP is the client
 // address as determined by the caller, and id is used as the transaction
-// ID. It returns nil if the request is not an attack.
+// ID. It returns nil if the request is not an attack. It waits while
+// Config.MaxConcurrent requests are being inspected, and returns the
+// context's error if the request's context is done in the meantime.
 func (e *Engine) Inspect(r *http.Request, body []byte, clientIP, id string) (*Result, error) {
+	select {
+	case e.slots <- struct{}{}:
+	case <-r.Context().Done():
+		return nil, fmt.Errorf("crs: waiting for inspection: %w", context.Cause(r.Context()))
+	}
+	defer func() { <-e.slots }()
 	tx := e.waf.NewTransactionWithID(id)
 	defer func() {
 		tx.ProcessLogging()

@@ -61,6 +61,7 @@ Used with `-engine crs` or `-engine both`.
 | `-crs-paranoia-level` | `1` | Paranoia level, 1-4; higher detects more but causes more false positives |
 | `-crs-anomaly-threshold` | `5` | Inbound anomaly score at which a request is blocked (a critical rule scores 5) |
 | `-crs-max-args` | `1000` | Maximum number of arguments per request; requests with more get `400` |
+| `-crs-max-concurrent` | `0` (one per CPU) | Maximum number of requests the CRS inspects at the same time, to bound its memory use; the others wait |
 | `-crs-rules-before` | (none) | SecLang file loaded before the CRS rules; repeatable, globs allowed |
 | `-crs-rules-after` | (none) | SecLang file loaded after the CRS rules; repeatable, globs allowed |
 

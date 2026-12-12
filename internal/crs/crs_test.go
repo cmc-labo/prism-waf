@@ -1,14 +1,18 @@
 package crs
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 var (
@@ -295,6 +299,7 @@ func TestNewValidates(t *testing.T) {
 		"negative paranoia level":        {ParanoiaLevel: -1},
 		"negative threshold":             {InboundThreshold: -5},
 		"negative argument limit":        {MaxArgs: -1},
+		"negative concurrency limit":     {MaxConcurrent: -1},
 		"missing file":                   {RulesAfter: []string{"/nonexistent/*.conf"}},
 		"include":                        {RulesAfter: []string{writeRules(t, "Include other.conf\n")}},
 		"invalid directive":              {RulesAfter: []string{writeRules(t, "SecNoSuchDirective On\n")}},
@@ -308,6 +313,58 @@ func TestNewValidates(t *testing.T) {
 	bad := writeRules(t, "SecRuleRemoveById 920350\nSecNoSuchDirective On\n")
 	if _, err := New(Config{RulesBefore: []string{good}, RulesAfter: []string{good, bad}}); err == nil || !strings.Contains(err.Error(), bad+": ") || strings.Contains(err.Error(), good) {
 		t.Errorf("error %v does not name %s", err, bad)
+	}
+}
+
+// Requests beyond the concurrency limit wait for their turn, and give up
+// when their context is done.
+func TestMaxConcurrent(t *testing.T) {
+	if got := cap(engine(t).slots); got != runtime.GOMAXPROCS(0) {
+		t.Errorf("default limit %d, want GOMAXPROCS %d", got, runtime.GOMAXPROCS(0))
+	}
+	e, err := New(Config{MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.slots <- struct{}{} // a request being inspected
+
+	ctx, cancel := context.WithCancel(context.Background())
+	r, body := browser("GET", "/?q=1'+or+'1'='1", "", "")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Inspect(r.WithContext(ctx), body, "192.0.2.10", "test")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Inspect returned %v while the limit was reached", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled while waiting: error %v", err)
+	}
+
+	r, body = browser("GET", "/?q=1'+or+'1'='1", "", "")
+	results := make(chan *Result, 1)
+	go func() {
+		res, err := e.Inspect(r, body, "192.0.2.10", "test")
+		if err != nil {
+			t.Error(err)
+		}
+		results <- res
+	}()
+	select {
+	case <-results:
+		t.Fatal("Inspect returned while the limit was reached")
+	case <-time.After(50 * time.Millisecond):
+	}
+	<-e.slots // the other request is done
+	if res := <-results; res == nil {
+		t.Error("the attack was not detected after waiting")
+	}
+	if len(e.slots) != 0 {
+		t.Errorf("%d slots still taken", len(e.slots))
 	}
 }
 

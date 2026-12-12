@@ -23,5 +23,6 @@
 | [Caching](caching.md) | Caching backend responses in memory like a CDN node: what is cached, credentials, `X-Cache`, `304`, expired responses (revalidation, stale-while-revalidate, stale-if-error), gzip compression, purging, order with the protections |
 | [HTTPS](https.md) | TLS termination, SNI, HSTS, mutual TLS, HTTPS backends |
 | [Automatic certificates](acme.md) | ACME/Let's Encrypt: requirements, rate limits, staging, expiry notifications, systemd, troubleshooting |
+| [Performance](performance.md) | Throughput, latency, CPU time and memory per request with each engine and protection, for page views, searches, JSON APIs, forms and attacks; sizing, tuning, how to reproduce the benchmark |
 | [Testing](testing.md) | Unit and end-to-end tests of bot protection, the CRS, ACME expiry notifications (with a fake ACME CA), geo filtering, API protection, business flow protection and denial of service protection, browser and live tests, test results |
 | [Development](development.md) | Tests, benchmarks, building, project layout |

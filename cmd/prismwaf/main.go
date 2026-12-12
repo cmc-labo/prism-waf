@@ -53,6 +53,7 @@ func main() {
 	flag.IntVar(&cfg.crsParanoia, "crs-paranoia-level", crs.DefaultParanoiaLevel, "CRS paranoia level (1-4); higher detects more but causes more false positives")
 	flag.IntVar(&cfg.crsThreshold, "crs-anomaly-threshold", crs.DefaultInboundThreshold, "CRS inbound anomaly score at which a request is blocked (a critical rule scores 5)")
 	flag.IntVar(&cfg.crsMaxArgs, "crs-max-args", crs.DefaultMaxArgs, "maximum number of arguments (parameters, JSON/XML values) per request with the CRS; requests with more are rejected")
+	flag.IntVar(&cfg.crsMaxConcurrent, "crs-max-concurrent", 0, "maximum number of requests inspected by the CRS at the same time, to bound its memory use; others wait (0: one per CPU, GOMAXPROCS)")
 	flag.Var(&cfg.crsBefore, "crs-rules-before", "SecLang file loaded before the CRS rules, e.g. ctl:ruleRemoveById exclusions; repeatable, globs allowed")
 	flag.Var(&cfg.crsAfter, "crs-rules-after", "SecLang file loaded after the CRS rules, e.g. SecRuleRemoveById exclusions; repeatable, globs allowed")
 	flag.Int64Var(&cfg.maxBody, "max-body", waf.DefaultMaxBodySize, "maximum request body size in bytes to inspect; larger requests are rejected")
@@ -188,6 +189,7 @@ type config struct {
 	crsParanoia               int
 	crsThreshold              int
 	crsMaxArgs                int
+	crsMaxConcurrent          int
 	crsBefore                 stringList
 	crsAfter                  stringList
 	mode                      string
@@ -976,6 +978,7 @@ func run(cfg config, logger *slog.Logger) error {
 			ParanoiaLevel:    cfg.crsParanoia,
 			InboundThreshold: cfg.crsThreshold,
 			MaxArgs:          cfg.crsMaxArgs,
+			MaxConcurrent:    cfg.crsMaxConcurrent,
 			RulesBefore:      cfg.crsBefore,
 			RulesAfter:       cfg.crsAfter,
 			MaxBodySize:      cfg.maxBody,
@@ -1663,7 +1666,7 @@ func backendTransport(cfg config) (http.RoundTripper, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := http.DefaultTransport.(*http.Transport).Clone()
+	t := proxy.NewTransport()
 	t.TLSClientConfig = tlsCfg
 	return t, nil
 }

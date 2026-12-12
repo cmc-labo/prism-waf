@@ -2,11 +2,15 @@ package proxy
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestProxyForwardsRequest(t *testing.T) {
@@ -154,5 +158,47 @@ func TestProxyTLSFrontendSetsForwardedProto(t *testing.T) {
 	resp.Body.Close()
 	if proto != "https" {
 		t.Errorf("X-Forwarded-Proto = %q, want https", proto)
+	}
+}
+
+// TestProxyReusesConnections checks that concurrent requests reuse the
+// connections to the backend instead of opening one each.
+func TestProxyReusesConnections(t *testing.T) {
+	var conns atomic.Int64
+	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(5 * time.Millisecond)
+	}))
+	backend.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	backend.Start()
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	p, err := New(Config{Backends: []*url.URL{u}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const concurrency, rounds = 20, 10
+	for range rounds {
+		var wg sync.WaitGroup
+		for range concurrency {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				p.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+				if rec.Code != http.StatusOK {
+					t.Errorf("status %d", rec.Code)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	// With http.DefaultTransport, which keeps 2 idle connections, most of
+	// the 200 requests open a connection.
+	if n := conns.Load(); n > concurrency*2 {
+		t.Errorf("%d connections to the backend for %d rounds of %d requests", n, rounds, concurrency)
 	}
 }

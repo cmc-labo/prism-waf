@@ -11,6 +11,7 @@ embedded in the binary, so nothing needs to be installed.
   - [`-crs-paranoia-level`](#-crs-paranoia-level)
   - [`-crs-anomaly-threshold`](#-crs-anomaly-threshold)
   - [`-crs-max-args`](#-crs-max-args)
+  - [`-crs-max-concurrent`](#-crs-max-concurrent)
   - [`-crs-rules-before` and `-crs-rules-after`](#-crs-rules-before-and--crs-rules-after)
 - [Responses and audit events](#responses-and-audit-events)
 - [Use cases](#use-cases)
@@ -64,6 +65,7 @@ response.
 | `-crs-paranoia-level` | `1` | 1-4 |
 | `-crs-anomaly-threshold` | `5` | 1 or more |
 | `-crs-max-args` | `1000` | 1 or more |
+| `-crs-max-concurrent` | `0` (GOMAXPROCS) | 1 or more |
 | `-crs-rules-before` | (none) | SecLang file or glob; repeatable |
 | `-crs-rules-after` | (none) | SecLang file or glob; repeatable |
 
@@ -144,7 +146,8 @@ score.
 Coraza stops collecting arguments at a fixed limit and never inspects the
 rest, so without this check a payload placed after enough dummy arguments
 would pass unnoticed. Raising the limit is not free either: every argument
-costs about 0.1-0.25 ms of inspection, depending on the CPU. Keep the
+costs about 0.1-0.4 ms of inspection, depending on the CPU, and about
+40 KB of memory while the request is inspected. Keep the
 default unless legitimate requests have more arguments, e.g. a JSON API
 that accepts large arrays:
 
@@ -153,6 +156,27 @@ prismwaf -engine crs -crs-max-args 5000 -max-body 1048576
 ```
 
 The audit log shows rejected requests as rule `9500001`.
+
+### `-crs-max-concurrent`
+
+The largest number of requests the CRS inspects at the same time; the
+others wait for their turn, and a request whose client goes away while it
+waits is dropped. `0`, the default, means one per CPU (`GOMAXPROCS`).
+
+Coraza keeps what it derives from each argument until the request has been
+inspected: about 40 MB for a request with 1000 arguments, and 170 MB for
+one with 3400. Without a limit, every request in progress holds that much
+at once, and the [benchmark](performance.md) showed 32 connections sending
+64 KiB JSON bodies with 3400 values driving PrismWAF past 1 GB until the
+kernel killed it. Inspecting more requests than there are CPUs does not
+inspect them any faster, since the work is CPU-bound, so the limit costs
+no throughput; requests queue instead of sharing the CPU, which keeps the
+average latency the same or lower.
+
+The memory needed is about `-crs-max-concurrent` × the cost of the largest
+allowed request (`-crs-max-args` × 40 KB), plus about 120 MB for the
+rules at paranoia level 1 (220 MB at level 2). Raise the limit only if
+requests wait on something other than the CPU.
 
 ### `-crs-rules-before` and `-crs-rules-after`
 
@@ -444,6 +468,13 @@ The figures depend on the CPU: on a 2-vCPU ARM machine, the end-to-end
 tests measured about 0.25 ms per argument, e.g. 250 ms for a 19 KiB JSON
 body with 900 values, and 1 ms for a typical `GET`
 (see [Testing](testing.md#results-1)).
+
+End to end, through PrismWAF on one core of that machine, the
+[benchmark](performance.md) measured 0.93 ms of CPU per page `GET` with a
+browser's headers and cookies (0.13 ms with the built-in signatures), and
+about 0.9 ms plus 0.23 ms per argument in general: 1,080 page views or 470
+requests of mixed traffic per second per core, against 7,500 and 6,700 with
+the built-in signatures. Paranoia level 2 takes about twice as long.
 
 Inspection time grows linearly with the body size: with `-max-body 32768`
 the worst case is about a quarter of the above. Higher paranoia levels run

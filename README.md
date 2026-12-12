@@ -144,6 +144,8 @@ http.ListenAndServe(":8080", waf.Middleware(mux))
 - [Caching](docs/caching.md)
 - [HTTPS](docs/https.md)
 - [Automatic certificates (ACME / Let's Encrypt)](docs/acme.md)
+- [Performance](docs/performance.md): throughput, latency, CPU and memory
+  by engine and traffic pattern, sizing
 - [Testing](docs/testing.md)
 - [Development](docs/development.md)
 

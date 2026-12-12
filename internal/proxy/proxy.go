@@ -37,6 +37,23 @@ func ParsePolicy(s string) (Policy, error) {
 	return "", fmt.Errorf("proxy: invalid load balancing policy %q: must be %q or %q", s, RoundRobin, LeastConn)
 }
 
+// MaxIdleConnsPerBackend is how many idle connections to each backend the
+// transport of NewTransport keeps for reuse.
+const MaxIdleConnsPerBackend = 256
+
+// NewTransport returns the transport to the backends: http.DefaultTransport
+// keeping up to MaxIdleConnsPerBackend idle connections per backend.
+// http.DefaultTransport keeps 2: with more requests in progress, most
+// would open a new connection and close it after the response, which
+// costs CPU time and latency, and leaves sockets in TIME_WAIT that can
+// exhaust the local ports under load.
+func NewTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 0 // no limit in total; MaxIdleConnsPerHost per backend
+	t.MaxIdleConnsPerHost = MaxIdleConnsPerBackend
+	return t
+}
+
 // DefaultFailTimeout is how long a backend that refused a connection is
 // skipped by default.
 const DefaultFailTimeout = 10 * time.Second
@@ -46,7 +63,7 @@ type Config struct {
 	// Backends receive the requests. At least one is required.
 	Backends []*url.URL
 	// Transport sends the requests to the backends; nil uses
-	// http.DefaultTransport.
+	// NewTransport.
 	Transport http.RoundTripper
 	// Policy is RoundRobin or LeastConn. The zero value means RoundRobin.
 	Policy Policy
@@ -114,7 +131,7 @@ func New(cfg Config) (*Proxy, error) {
 		cfg.FailTimeout = DefaultFailTimeout
 	}
 	if cfg.Transport == nil {
-		cfg.Transport = http.DefaultTransport
+		cfg.Transport = NewTransport()
 	}
 	transport := grpcTransport(cfg.Transport)
 	if cfg.Logger == nil {

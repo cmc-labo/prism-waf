@@ -4,11 +4,13 @@
 go test ./...
 go test -tags e2e ./e2e/                    # end-to-end tests of the binary
 go test ./internal/waf -run '^$' -bench .   # inspection benchmarks
+go run ./bench                              # end-to-end performance benchmark
 go build -o bin/prismwaf ./cmd/prismwaf
 ```
 
 See [Testing](testing.md) for the end-to-end tests, their requirements and
-the latest results.
+the latest results, and [Performance](performance.md#running-the-benchmark)
+for the benchmark and its results.
 
 ## CI/CD
 
@@ -60,6 +62,7 @@ internal/notify/     notifications to administrators (webhooks, commands)
 internal/alert/      alerts when the rate limits are triggered too often
 internal/bot/        bot score, categories, DNS verification of bots, proof-of-work and CAPTCHA challenges
 e2e/                 end-to-end tests of the binary (build tag e2e)
+bench/               performance benchmark of the binary (go run ./bench)
 examples/backend/    echo server for local testing
 examples/library/    application that embeds PrismWAF with the prismwaf package
 examples/library-protections/  the same with geo filtering and bot protection
