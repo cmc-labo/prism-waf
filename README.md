@@ -4,64 +4,70 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
 
 ## Features
 
-- **Attack detection**: built-in signatures for SQL injection, XSS, path
-  traversal, OS command injection, Log4Shell and XXE, with normalization
-  that defeats encoding tricks ([details](docs/detection.md))
-- **OWASP Core Rule Set v4**: optionally run the CRS through the
-  [Coraza](https://coraza.io/) engine, embedded in the binary
-  ([details](docs/crs.md))
-- **Structured bodies**: JSON and XML bodies are parsed and every value is
-  inspected on its own
-- **Rate limiting**: limit requests per client, overall and per path, e.g.
-  5 login attempts per minute, and alert through a webhook or a command
-  when the limits are triggered too often ([details](docs/rate-limiting.md))
-- **Denial of service protection**: time out slow clients (Slowloris,
-  slow POST), limit connections and requests in progress per client and
-  in total, shed load with `503`, and ban clients that keep getting
-  rejected ([details](docs/ddos.md))
-- **fail2ban-style bans**: jails that count rejections by reason (e.g. 5
-  attacks in 10 minutes ban for an hour), longer bans for repeat
-  offenders, a ban list kept across restarts, and an API to list, add and
-  remove bans ([details](docs/bans.md))
-- **Business flow protection**: stop password, code and coupon guessing by
-  limiting failed attempts per client, and ID enumeration (scraping,
-  broken object level authorization) by limiting distinct IDs per client
-  ([details](docs/business-logic.md))
-- **API protection**: validate REST requests against the API's OpenAPI
-  3.0/3.1 document; limit the depth, fields, aliases and batches of
-  GraphQL queries and block introspection; inspect gRPC and gRPC-Web calls
-  message by message while they stream, with optional protobuf schema
-  validation; alert when rejected API requests surge
+### Attack detection
+
+- **Built-in signatures**: SQL injection, XSS, path traversal, command
+  injection, Log4Shell and XXE, with decoding that defeats encoding tricks
+  ([details](docs/detection.md))
+- **OWASP Core Rule Set v4**: run through the embedded
+  [Coraza](https://coraza.io/) engine, instead of or alongside the
+  signatures ([details](docs/crs.md))
+- **API protection**: OpenAPI validation, GraphQL limits, gRPC message
+  inspection; JSON and XML values are inspected one by one
   ([details](docs/api-protection.md))
+
+### Abuse and traffic control
+
+- **Rate limiting**: per client, overall and per path
+  ([details](docs/rate-limiting.md))
+- **Denial of service protection**: slow-client timeouts, connection and
+  concurrency limits, load shedding ([details](docs/ddos.md))
+- **Bans**: fail2ban-style jails, repeat offenders, a ban list kept across
+  restarts and an admin API ([details](docs/bans.md))
+- **Business flow protection**: limits on failed logins, code guessing and
+  ID enumeration ([details](docs/business-logic.md))
+- **Bot protection**: bot scoring, proof-of-work or CAPTCHA challenges,
+  verified search engines ([details](docs/bot-protection.md))
 - **Geo filtering**: allow or block countries with a GeoIP database
-  (MaxMind GeoLite2, DB-IP, IPinfo), and pass the client's country to the
-  backend ([details](docs/geo-filtering.md))
-- **Bot protection**: score how likely each request comes from a bot and
-  make HTTP libraries, crawlers and scrapers solve a proof-of-work
-  challenge that browsers pass automatically, or a CAPTCHA (Turnstile,
-  hCaptcha, reCAPTCHA); allow or block categories such as AI crawlers,
-  let DNS-verified search engines through, and alert when challenges or
-  blocks surge ([details](docs/bot-protection.md))
+  ([details](docs/geo-filtering.md))
+
+### Operations
+
 - **Detection mode and audit log**: log instead of block while tuning;
-  JSON Lines events with the matched rule and payload
-  ([details](docs/audit-log.md))
-- **Load balancing**: several backends, round-robin or least-connections,
-  failover and health checks ([details](docs/load-balancing.md))
-- **Caching**: keep cacheable backend responses in memory and serve them
-  like a CDN node, after the WAF has checked each request; `304`
-  responses, one backend request for concurrent misses, revalidation,
-  stale responses while refreshing or when the backend is down, gzip
-  compression, purging ([details](docs/caching.md))
-- **HTTPS**: TLS termination, HTTP/2, SNI, HSTS, mutual TLS, HTTPS
-  backends ([details](docs/https.md)), and automatic certificates from
-  Let's Encrypt or any ACME CA, with expiry notifications by webhook or
-  command ([details](docs/acme.md))
-- **Flexible deployment**: a reverse proxy, a container image for running
-  as a sidecar (configuration by environment variables, liveness and
-  readiness probes, Kubernetes and Compose examples), or a Go library
-  that adds PrismWAF to an application as `net/http` middleware, with
-  geo filtering, bot protection and the `X-Prismwaf-*` headers
-  ([details](docs/deployment.md), [library guide](docs/library.md))
+  JSON Lines events ([details](docs/audit-log.md))
+- **Load balancing**: round-robin or least-connections, health checks
+  ([details](docs/load-balancing.md))
+- **Caching**: serve cacheable responses from memory like a CDN node
+  ([details](docs/caching.md))
+- **HTTPS**: TLS termination, HTTP/2, mutual TLS
+  ([details](docs/https.md)) and Let's Encrypt certificates
+  ([details](docs/acme.md))
+- **Deployment**: reverse proxy, container or sidecar, or Go `net/http`
+  middleware ([details](docs/deployment.md),
+  [library guide](docs/library.md))
+
+Alerts by webhook or command are available for rate limits, API
+rejections, bot challenges and certificate expiry.
+
+## Performance
+
+Measured on one ARM64 CPU core with mixed traffic (60 % page `GET`s,
+25 % searches, 10 % JSON API calls, 4 % form posts, 1 % attacks):
+
+| Ruleset | Throughput | CPU per request | Peak memory |
+|---------|-----------:|----------------:|------------:|
+| Go reverse proxy, no inspection (baseline) | 27,900 req/s | 0.035 ms | 14 MiB |
+| Built-in signatures (default) | 6,700 req/s | 0.15 ms | 28 MiB |
+| Built-in, every protection on | 6,000 req/s | 0.16 ms | 31 MiB |
+| OWASP CRS, paranoia level 1 | 470 req/s | 2.1 ms | 67 MiB |
+| OWASP CRS, paranoia level 2 | 270 req/s | 3.7 ms | 66 MiB |
+
+At a light load, the built-in signatures add under 1 ms of median latency
+over a plain Go proxy. The CRS costs 7 to 100 times as much CPU, growing
+with the number of arguments, so large JSON bodies are its expensive case.
+On several cores, expect roughly cores ÷ CPU per request. See
+[Performance](docs/performance.md) for latency percentiles, other traffic
+patterns, memory, sizing and tuning.
 
 ## Quick start
 
