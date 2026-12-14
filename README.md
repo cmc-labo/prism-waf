@@ -1,8 +1,31 @@
 # PrismWAF
 
-PrismWAF is a reverse-proxy Web Application Firewall written in Go.
+PrismWAF is a Web Application Firewall written in Go. It comes in two
+forms, built from the same rules and producing the same responses and
+audit events:
+
+| | **Reverse proxy** | **Go middleware** |
+|-|-------------------|-------------------|
+| For | Any application, in any language (PHP, Ruby, Python, Node.js, Java, Go, ...) | Go applications built on `net/http` |
+| How | The `prismwaf` binary or container image runs in front of your backend | `import "github.com/cmc-labo/prism-waf/prismwaf"` and wrap your handler |
+| Changes to your application | None | A few lines of Go |
+| Extra process and network hop | One | None |
+| Protections | All of them | The core: signatures, CRS, rate limiting, geo filtering, bot protection, audit log |
+| Get started | [Quick start: reverse proxy](#reverse-proxy-any-language) | [Quick start: Go middleware](#go-middleware) |
+
+**Which one?** Use the reverse proxy if your application is not written
+in Go, or if you need the protections only it offers (marked *proxy*
+below). Use the middleware if a Go service should protect itself
+without another process, e.g. on a platform where you cannot put
+anything in front of it. You can start with
+the middleware and move to the proxy later: the options map to the same
+flags. See [Library or proxy](docs/library.md#library-or-proxy) for the
+full comparison.
 
 ## Features
+
+Features marked *proxy* are available only in the reverse proxy; all
+others work in both forms.
 
 ### Attack detection
 
@@ -12,7 +35,7 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
 - **OWASP Core Rule Set v4**: run through the embedded
   [Coraza](https://coraza.io/) engine, instead of or alongside the
   signatures ([details](docs/crs.md))
-- **API protection**: OpenAPI validation, GraphQL limits, gRPC message
+- **API protection** (*proxy*): OpenAPI validation, GraphQL limits, gRPC message
   inspection; JSON and XML values are inspected one by one
   ([details](docs/api-protection.md))
 
@@ -20,14 +43,15 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
 
 - **Rate limiting**: per client, overall and per path
   ([details](docs/rate-limiting.md))
-- **Denial of service protection**: slow-client timeouts, connection and
+- **Denial of service protection** (*proxy*): slow-client timeouts, connection and
   concurrency limits, load shedding ([details](docs/ddos.md))
-- **Bans**: fail2ban-style jails, repeat offenders, a ban list kept across
+- **Bans** (*proxy*): fail2ban-style jails, repeat offenders, a ban list kept across
   restarts and an admin API ([details](docs/bans.md))
-- **Business flow protection**: limits on failed logins, code guessing and
+- **Business flow protection** (*proxy*): limits on failed logins, code guessing and
   ID enumeration ([details](docs/business-logic.md))
-- **Bot protection**: bot scoring, proof-of-work or CAPTCHA challenges,
-  verified search engines ([details](docs/bot-protection.md))
+- **Bot protection**: bot scoring, proof-of-work challenges, verified
+  search engines; CAPTCHA challenges (*proxy*)
+  ([details](docs/bot-protection.md))
 - **Geo filtering**: allow or block countries with a GeoIP database
   ([details](docs/geo-filtering.md))
 
@@ -35,19 +59,19 @@ PrismWAF is a reverse-proxy Web Application Firewall written in Go.
 
 - **Detection mode and audit log**: log instead of block while tuning;
   JSON Lines events ([details](docs/audit-log.md))
-- **Load balancing**: round-robin or least-connections, health checks
+- **Load balancing** (*proxy*): round-robin or least-connections, health checks
   ([details](docs/load-balancing.md))
-- **Caching**: serve cacheable responses from memory like a CDN node
+- **Caching** (*proxy*): serve cacheable responses from memory like a CDN node
   ([details](docs/caching.md))
-- **HTTPS**: TLS termination, HTTP/2, mutual TLS
+- **HTTPS** (*proxy*): TLS termination, HTTP/2, mutual TLS
   ([details](docs/https.md)) and Let's Encrypt certificates
   ([details](docs/acme.md))
-- **Deployment**: reverse proxy, container or sidecar, or Go `net/http`
-  middleware ([details](docs/deployment.md),
-  [library guide](docs/library.md))
+- **Deployment**: reverse proxy, container or sidecar
+  ([details](docs/deployment.md)), or Go `net/http` middleware
+  ([library guide](docs/library.md))
 
-Alerts by webhook or command are available for rate limits, API
-rejections, bot challenges and certificate expiry.
+In the reverse proxy, alerts by webhook or command are available for rate
+limits, API rejections, bot challenges and certificate expiry.
 
 ## Performance
 
@@ -71,9 +95,19 @@ patterns, memory, sizing and tuning.
 
 ## Quick start
 
-Requirements: Go 1.25 or later.
+Requirements: Go 1.25 or later (not needed for the container image).
 
-Start the example backend (an echo server on `:8081`):
+### Reverse proxy (any language)
+
+PrismWAF listens for clients and forwards clean requests to your
+application, whatever it is written in:
+
+```
+client ─▶ PrismWAF :8080 ─▶ your application :8081
+```
+
+Start the example backend (an echo server on `:8081`); in practice, this
+is your own application:
 
 ```sh
 go run ./examples/backend
@@ -104,7 +138,7 @@ To add the OWASP Core Rule Set to the built-in signatures:
 go run ./cmd/prismwaf -engine both -backend http://127.0.0.1:8081
 ```
 
-With Docker, or inside a Go program:
+With Docker:
 
 ```sh
 docker build -t prismwaf .
@@ -112,10 +146,44 @@ docker run --rm -p 8080:8080 --add-host=host.docker.internal:host-gateway \
   -e PRISMWAF_BACKEND=http://host.docker.internal:8081 prismwaf
 ```
 
+Make sure clients cannot reach the backend directly, e.g. by having it
+listen on `127.0.0.1` only. Next: [Configuration](docs/configuration.md)
+for all flags, [Deployment options](docs/deployment.md) for systemd,
+containers and Kubernetes or Compose sidecars.
+
+### Go middleware
+
+Add the package to your Go module:
+
+```sh
+go get github.com/cmc-labo/prism-waf/prismwaf
+```
+
+Wrap your handler with `waf.Middleware`; the WAF then runs inside your
+program, with no extra process:
+
 ```go
-waf, err := prismwaf.New(prismwaf.Options{RateLimit: "300/1m"}) // github.com/cmc-labo/prism-waf/prismwaf
+import "github.com/cmc-labo/prism-waf/prismwaf"
+
+waf, err := prismwaf.New(prismwaf.Options{RateLimit: "300/1m"})
+if err != nil {
+	log.Fatal(err)
+}
 http.ListenAndServe(":8080", waf.Middleware(mux))
 ```
+
+The middleware is a plain `func(http.Handler) http.Handler`, so it works
+with `http.ServeMux`, chi, gorilla/mux, gin and echo. A complete program
+is in [`examples/library`](examples/library/main.go):
+
+```sh
+go run ./examples/library
+curl -i "http://127.0.0.1:8080/search?q=1'+OR+'1'='1"
+# HTTP/1.1 403 Forbidden
+```
+
+Next: the [Go library guide](docs/library.md) for routers, rollout in
+detection mode, recipes and testing.
 
 ## Documentation
 
