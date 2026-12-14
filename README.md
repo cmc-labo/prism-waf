@@ -17,10 +17,10 @@ audit events:
 in Go, or if you need the protections only it offers (marked *proxy*
 below). Use the middleware if a Go service should protect itself
 without another process, e.g. on a platform where you cannot put
-anything in front of it. You can start with
-the middleware and move to the proxy later: the options map to the same
-flags. See [Library or proxy](docs/library.md#library-or-proxy) for the
-full comparison.
+anything in front of it. You can start with the middleware and move to
+the proxy later: the options map to the same flags. See
+[Library or proxy](docs/library.md#library-or-proxy) for the full
+comparison.
 
 ## Features
 
@@ -35,20 +35,21 @@ others work in both forms.
 - **OWASP Core Rule Set v4**: run through the embedded
   [Coraza](https://coraza.io/) engine, instead of or alongside the
   signatures ([details](docs/crs.md))
-- **API protection** (*proxy*): OpenAPI validation, GraphQL limits, gRPC message
-  inspection; JSON and XML values are inspected one by one
+- **API protection** (*proxy*): OpenAPI validation, GraphQL limits, gRPC
+  message inspection; JSON and XML values are inspected one by one
   ([details](docs/api-protection.md))
 
 ### Abuse and traffic control
 
 - **Rate limiting**: per client, overall and per path
   ([details](docs/rate-limiting.md))
-- **Denial of service protection** (*proxy*): slow-client timeouts, connection and
-  concurrency limits, load shedding ([details](docs/ddos.md))
-- **Bans** (*proxy*): fail2ban-style jails, repeat offenders, a ban list kept across
-  restarts and an admin API ([details](docs/bans.md))
-- **Business flow protection** (*proxy*): limits on failed logins, code guessing and
-  ID enumeration ([details](docs/business-logic.md))
+- **Denial of service protection** (*proxy*): slow-client timeouts,
+  connection and concurrency limits, load shedding
+  ([details](docs/ddos.md))
+- **Bans** (*proxy*): fail2ban-style jails, repeat offenders, a ban list
+  kept across restarts and an admin API ([details](docs/bans.md))
+- **Business flow protection** (*proxy*): limits on failed logins, code
+  guessing and ID enumeration ([details](docs/business-logic.md))
 - **Bot protection**: bot scoring, proof-of-work challenges, verified
   search engines; CAPTCHA challenges (*proxy*)
   ([details](docs/bot-protection.md))
@@ -59,10 +60,10 @@ others work in both forms.
 
 - **Detection mode and audit log**: log instead of block while tuning;
   JSON Lines events ([details](docs/audit-log.md))
-- **Load balancing** (*proxy*): round-robin or least-connections, health checks
-  ([details](docs/load-balancing.md))
-- **Caching** (*proxy*): serve cacheable responses from memory like a CDN node
-  ([details](docs/caching.md))
+- **Load balancing** (*proxy*): round-robin or least-connections, health
+  checks ([details](docs/load-balancing.md))
+- **Caching** (*proxy*): serve cacheable responses from memory like a CDN
+  node ([details](docs/caching.md))
 - **HTTPS** (*proxy*): TLS termination, HTTP/2, mutual TLS
   ([details](docs/https.md)) and Let's Encrypt certificates
   ([details](docs/acme.md))
@@ -178,6 +179,7 @@ is in [`examples/library`](examples/library/main.go):
 
 ```sh
 go run ./examples/library
+# in another terminal:
 curl -i "http://127.0.0.1:8080/search?q=1'+OR+'1'='1"
 # HTTP/1.1 403 Forbidden
 ```
