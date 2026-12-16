@@ -123,7 +123,7 @@ go run ./cmd/prismwaf -listen :8080 -backend http://127.0.0.1:8081
 Send a request through the proxy:
 
 ```sh
-curl -i http://127.0.0.1:8080/hello?name=prism
+curl -i "http://127.0.0.1:8080/hello?name=prism"
 ```
 
 Try an attack payload; PrismWAF blocks it before it reaches the backend:
