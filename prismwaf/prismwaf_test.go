@@ -210,3 +210,16 @@ func TestBlockDetails(t *testing.T) {
 		t.Errorf("log:\n%s", logs.String())
 	}
 }
+
+func TestMiddlewareNilHandler(t *testing.T) {
+	w, err := prismwaf.New(prismwaf.Options{AuditLog: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("Middleware(nil) did not panic")
+		}
+	}()
+	w.Middleware(nil)
+}

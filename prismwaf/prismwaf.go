@@ -319,7 +319,11 @@ func newLimiter(opts Options) (*ratelimit.Limiter, error) {
 //
 // Its signature fits the middleware chains of most routers, e.g. chi's
 // Use. Handlers that should not be inspected, such as health checks, can
-// be registered outside of it.
+// be registered outside of it. It panics if next is nil, like
+// [http.Handle].
 func (w *WAF) Middleware(next http.Handler) http.Handler {
+	if next == nil {
+		panic("prismwaf: Middleware requires a non-nil handler")
+	}
 	return waf.Middleware(next, w.cfg)
 }

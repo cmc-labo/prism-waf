@@ -170,7 +170,7 @@ waf, err := prismwaf.New(prismwaf.Options{RateLimit: "300/1m"})
 if err != nil {
 	log.Fatal(err)
 }
-http.ListenAndServe(":8080", waf.Middleware(mux))
+log.Fatal(http.ListenAndServe(":8080", waf.Middleware(mux)))
 ```
 
 The middleware is a plain `func(http.Handler) http.Handler`, so it works
