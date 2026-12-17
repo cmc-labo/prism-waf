@@ -223,3 +223,20 @@ func TestMiddlewareNilHandler(t *testing.T) {
 	}()
 	w.Middleware(nil)
 }
+
+// Empty entries, e.g. from strings.Split of an empty setting, are ignored
+// in every list option.
+func TestEmptyListEntries(t *testing.T) {
+	empty := strings.Split("", ",")
+	for _, opts := range []prismwaf.Options{
+		{RateLimitPaths: empty},
+		{RateLimitPaths: []string{"POST /login=5/1m", " "}},
+		{RateLimit: "1/1s", RateLimitExempt: empty},
+		{TrustedProxies: empty},
+	} {
+		opts.AuditLog = io.Discard
+		if _, err := prismwaf.New(opts); err != nil {
+			t.Errorf("New(%+v): %v", opts, err)
+		}
+	}
+}

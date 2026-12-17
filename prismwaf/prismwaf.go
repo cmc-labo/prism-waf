@@ -173,6 +173,8 @@ type Options struct {
 	// RateLimitPaths are additional limits per client for single paths as
 	// "[METHOD ]PATH=N/WINDOW", e.g. "POST /login=5/1m" or
 	// "/api/*=100/1m". A trailing "*" matches every path with that prefix.
+	// Empty entries are ignored, as in RateLimitExempt and TrustedProxies,
+	// so that strings.Split of an empty setting adds no limit.
 	RateLimitPaths []string
 	// RateLimitExempt are IP addresses or CIDR prefixes of clients that are
 	// never rate limited, e.g. "10.0.0.0/8". It requires RateLimit or
@@ -290,6 +292,9 @@ func newLimiter(opts Options) (*ratelimit.Limiter, error) {
 		rules = append(rules, ratelimit.Rule{Limit: limit, Window: window})
 	}
 	for _, v := range opts.RateLimitPaths {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
 		r, err := ratelimit.ParseRule(v)
 		if err != nil {
 			return nil, fmt.Errorf("prismwaf: invalid rate limit path: %w", err)
