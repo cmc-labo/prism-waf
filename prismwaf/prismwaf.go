@@ -235,29 +235,17 @@ func New(opts Options) (*WAF, error) {
 	if maxBody == 0 {
 		maxBody = DefaultMaxBodySize
 	}
-	var signatures []waf.Signature
-	if opts.Engine != EngineCRS {
-		signatures = waf.DefaultSignatures
-	}
-	var err error
-	if cfg.Inspector, err = waf.NewInspector(signatures, maxBody); err != nil {
-		return nil, fmt.Errorf("prismwaf: %w", err)
-	}
-	if opts.Engine == EngineCRS || opts.Engine == EngineBoth {
-		if cfg.CRS, err = crs.New(crs.Config{
-			ParanoiaLevel:    opts.CRSParanoiaLevel,
-			InboundThreshold: opts.CRSAnomalyThreshold,
-			MaxBodySize:      maxBody,
-		}); err != nil {
-			return nil, fmt.Errorf("prismwaf: %w", err)
-		}
-	} else if opts.CRSParanoiaLevel != 0 || opts.CRSAnomalyThreshold != 0 {
+	useCRS := opts.Engine == EngineCRS || opts.Engine == EngineBoth
+	if !useCRS && (opts.CRSParanoiaLevel != 0 || opts.CRSAnomalyThreshold != 0) {
 		return nil, errors.New("prismwaf: the CRS options require EngineCRS or EngineBoth")
 	}
+	// Check the cheap options first, so that a mistake in them is reported
+	// without building the CRS engine.
 	mode := ModeBlock
 	if opts.Mode != "" {
 		mode = opts.Mode
 	}
+	var err error
 	if cfg.Mode, err = waf.ParseMode(string(mode)); err != nil {
 		return nil, fmt.Errorf("prismwaf: invalid mode %q: must be %q or %q", opts.Mode, ModeBlock, ModeDetect)
 	}
@@ -266,6 +254,22 @@ func New(opts Options) (*WAF, error) {
 	}
 	if cfg.RateLimiter, err = newLimiter(opts); err != nil {
 		return nil, err
+	}
+	var signatures []waf.Signature
+	if opts.Engine != EngineCRS {
+		signatures = waf.DefaultSignatures
+	}
+	if cfg.Inspector, err = waf.NewInspector(signatures, maxBody); err != nil {
+		return nil, fmt.Errorf("prismwaf: %w", err)
+	}
+	if useCRS {
+		if cfg.CRS, err = crs.New(crs.Config{
+			ParanoiaLevel:    opts.CRSParanoiaLevel,
+			InboundThreshold: opts.CRSAnomalyThreshold,
+			MaxBodySize:      maxBody,
+		}); err != nil {
+			return nil, fmt.Errorf("prismwaf: %w", err)
+		}
 	}
 	if cfg.Geo, err = newGeo(opts.Geo, opts.Logger); err != nil {
 		return nil, err
