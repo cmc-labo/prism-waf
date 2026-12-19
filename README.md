@@ -1,16 +1,8 @@
 # PrismWAF
 
-PrismWAF is a Web Application Firewall written in Go.
-
-![PrismWAF lets a normal search through, blocks SQL injection and other
-attacks with 403 Forbidden, rate limits logins and logs each block as
-JSON](docs/demo.gif)
-
-*A normal request passes, SQL injection gets `403 Forbidden`. Try it
-yourself with the [Docker Compose demo](#demo).*
-
-It comes in two forms, built from the same rules and producing the same
-responses and audit events:
+PrismWAF is a Web Application Firewall written in Go. It comes in two
+forms, built from the same rules and producing the same responses and
+audit events:
 
 | | **Reverse proxy** | **Go middleware** |
 |-|-------------------|-------------------|
@@ -82,6 +74,15 @@ others work in both forms.
 In the reverse proxy, alerts by webhook or command are available for rate
 limits, API rejections, bot challenges and certificate expiry.
 
+## Demo
+
+![PrismWAF lets a normal search through, blocks SQL injection and other
+attacks with 403 Forbidden, rate limits logins and logs each block as
+JSON](docs/demo.gif)
+
+*A normal request passes, SQL injection gets `403 Forbidden`. Try it
+yourself with the [Docker Compose demo](#try-the-demo).*
+
 ## Performance
 
 Measured on one ARM64 CPU core with mixed traffic (60 % page `GET`s,
@@ -104,7 +105,7 @@ patterns, memory, sizing and tuning.
 
 ## Quick start
 
-### Demo
+### Try the demo
 
 With only Docker, start PrismWAF in front of a sample application:
 
