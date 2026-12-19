@@ -1,8 +1,16 @@
 # PrismWAF
 
-PrismWAF is a Web Application Firewall written in Go. It comes in two
-forms, built from the same rules and producing the same responses and
-audit events:
+PrismWAF is a Web Application Firewall written in Go.
+
+![PrismWAF lets a normal search through, blocks SQL injection and other
+attacks with 403 Forbidden, rate limits logins and logs each block as
+JSON](docs/demo.gif)
+
+*A normal request passes, SQL injection gets `403 Forbidden`. Try it
+yourself with the [Docker Compose demo](#demo).*
+
+It comes in two forms, built from the same rules and producing the same
+responses and audit events:
 
 | | **Reverse proxy** | **Go middleware** |
 |-|-------------------|-------------------|
@@ -96,7 +104,38 @@ patterns, memory, sizing and tuning.
 
 ## Quick start
 
-Requirements: Go 1.25 or later (not needed for the container image).
+### Demo
+
+With only Docker, start PrismWAF in front of a sample application:
+
+```sh
+docker compose -f examples/demo/compose.yaml up --build -d
+```
+
+Send a normal search, then a SQL injection:
+
+```sh
+curl "http://localhost:8080/search?q=shoes"
+# GET /search?q=shoes HTTP/1.1  (the application's answer)
+
+curl -i "http://localhost:8080/search?q=shoes'+OR+'1'='1"
+# HTTP/1.1 403 Forbidden
+# ...
+# Reason: SQL injection in the query string, rule SQLI-001 (...)
+```
+
+Or run the whole tour shown above, with XSS, path traversal, command
+injection, Log4Shell, a rate-limited login and the audit log:
+
+```sh
+./examples/demo/demo.sh
+docker compose -f examples/demo/compose.yaml down   # when you are done
+```
+
+The demo names the matching rule in the 403 page so that you can see
+what happened; PrismWAF does not do that by default.
+
+To run PrismWAF from source instead, you need Go 1.25 or later.
 
 ### Reverse proxy (any language)
 

@@ -1,0 +1,39 @@
+# A demo of PrismWAF that runs with one command.
+#
+#   docker compose -f examples/demo/compose.yaml up --build -d
+#   ./examples/demo/demo.sh
+#   docker compose -f examples/demo/compose.yaml down
+#
+# PrismWAF listens on localhost:8080 and forwards clean requests to an echo
+# server, which publishes no port of its own.
+name: prismwaf-demo
+
+services:
+  prismwaf:
+    build: ../..
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      PRISMWAF_BACKEND: http://app:8081
+      PRISMWAF_RATE_LIMIT: 300/1m
+      PRISMWAF_RATE_LIMIT_PATH: |
+        POST /login=5/1m
+      # Name the rule in the 403 page, which is handy in a demo; leave it
+      # off in production.
+      PRISMWAF_BLOCK_DETAILS: "true"
+    depends_on:
+      - app
+
+  # The echo server of examples/backend: it answers with the request it got.
+  app:
+    build:
+      context: ../..
+      dockerfile_inline: |
+        FROM golang:1.25 AS build
+        WORKDIR /src
+        COPY go.mod go.sum ./
+        COPY examples/backend ./examples/backend
+        RUN CGO_ENABLED=0 go build -o /backend ./examples/backend
+        FROM gcr.io/distroless/static-debian12:nonroot
+        COPY --from=build /backend /backend
+        ENTRYPOINT ["/backend", "-listen", ":8081"]
