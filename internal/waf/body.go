@@ -88,6 +88,9 @@ func walkJSON(data []byte, visit visitFunc) error {
 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
+	// The decoder reads a stream of values; a document has only one, so
+	// that "1 2" or "{}{}" is invalid as for encoding/json.
+	var started bool
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -98,6 +101,12 @@ func walkJSON(data []byte, visit visitFunc) error {
 		}
 		if err != nil {
 			return err
+		}
+		if len(stack) == 0 {
+			if started {
+				return errors.New("waf: invalid JSON: data after the document")
+			}
+			started = true
 		}
 		switch t := tok.(type) {
 		case json.Delim:

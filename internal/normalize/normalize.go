@@ -40,8 +40,9 @@ type Options struct {
 //  2. Apply Unicode NFKC normalization, which maps fullwidth and other
 //     compatibility characters to their ASCII equivalents (＜ → <).
 //  3. Lowercase.
-//  4. Remove NUL, control and invisible formatting characters
-//     (e.g. zero-width spaces).
+//  4. Remove NUL and invisible formatting characters (e.g. zero-width
+//     spaces), and turn other control characters and invalid bytes into
+//     spaces.
 //  5. Expand Log4j-style lookups that only rewrite text, such as
 //     "${lower:j}" or "${::-j}", so "${${lower:j}ndi:" becomes "${jndi:".
 //  6. Convert backslashes to slashes and simplify "//" and "/./".
@@ -199,16 +200,21 @@ func decodeEscapes(s string) string {
 	return b.String()
 }
 
-// removeInvisible drops control characters (other than whitespace) and
-// invisible formatting characters such as U+200B ZERO WIDTH SPACE, which
-// attackers insert to split keywords ("<scr\x00ipt>").
+// removeInvisible drops NUL and invisible formatting characters such as
+// U+200B ZERO WIDTH SPACE, which attackers insert to split keywords
+// ("<scr\x00ipt>"). Other control characters and invalid UTF-8 bytes
+// become spaces instead: SQL Server treats 0x01 to 0x1F as whitespace and
+// MySQL a lone 0xA0 byte (a no-break space in Latin-1), so
+// "union\x01select" must stay two words for the signatures to match.
 func removeInvisible(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
+		switch {
+		case unicode.IsSpace(r):
 			return r
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		case r == 0 || unicode.Is(unicode.Cf, r):
 			return -1
+		case unicode.IsControl(r) || r == utf8.RuneError:
+			return ' '
 		}
 		return r
 	}, s)

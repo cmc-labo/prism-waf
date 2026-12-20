@@ -76,6 +76,9 @@ func TestWalkJSON(t *testing.T) {
 		`{'a': 'b'}`,
 		`{"a": "b",}`,
 		`{"a": "b" /* comment */}`,
+		`{"a": "b"} {"c": "d"}`, // two documents
+		`00`,
+		`"a" "b"`,
 	} {
 		if _, err := walked(t, walkJSON, bad); err == nil {
 			t.Errorf("walkJSON(%q) succeeded", bad)

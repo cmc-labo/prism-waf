@@ -1,0 +1,33 @@
+# Text in other languages and scripts. One value per line; lines starting
+# with "# " are comments.
+こんにちは、世界
+東京都渋谷区神南1-2-3
+ランニングシューズ メンズ 26.5cm
+注文をキャンセルしたいです。
+「送料無料」の商品を探しています
+株式会社サンプル
+お問い合わせありがとうございます。担当者よりご連絡いたします。
+ｶﾀｶﾅ ﾃｽﾄ
+ＡＢＣ１２３
+你好，世界
+北京市朝阳区
+这个产品很好用！
+안녕하세요
+서울특별시 강남구
+مرحبا بالعالم
+שלום עולם
+Привет, мир
+Москва, ул. Тверская, д. 1
+Γειά σου Κόσμε
+Grüße aus München
+Ça va très bien, merci !
+¿Dónde está la estación?
+Ação de graças
+Über uns
+नमस्ते दुनिया
+สวัสดีชาวโลก
+Xin chào thế giới
+🎉🎉🎉 Happy birthday! 🎂
+👍 great service
+I ❤️ this
+😀😃😄😁

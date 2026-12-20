@@ -62,12 +62,14 @@ internal/notify/     notifications to administrators (webhooks, commands)
 internal/alert/      alerts when the rate limits are triggered too often
 internal/bot/        bot score, categories, DNS verification of bots, proof-of-work and CAPTCHA challenges
 e2e/                 end-to-end tests of the binary (build tag e2e)
+evaluation/          detection and false positive rates on attack and legitimate test sets
 bench/               performance benchmark of the binary (go run ./bench)
 examples/backend/    echo server for local testing
 examples/library/    application that embeds PrismWAF with the prismwaf package
 examples/library-protections/  the same with geo filtering and bot protection
 examples/kubernetes/ PrismWAF as a sidecar in a Deployment
 examples/compose/    PrismWAF in front of an application with Docker Compose
+examples/demo/       Docker Compose demo with a script that sends attacks
 Dockerfile           container image (distroless, non-root)
 .github/workflows/   CI (tests, image build) and release (image push to GHCR)
 ```

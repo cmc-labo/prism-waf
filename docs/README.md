@@ -24,5 +24,6 @@
 | [HTTPS](https.md) | TLS termination, SNI, HSTS, mutual TLS, HTTPS backends |
 | [Automatic certificates](acme.md) | ACME/Let's Encrypt: requirements, rate limits, staging, expiry notifications, systemd, troubleshooting |
 | [Performance](performance.md) | Throughput, latency, CPU time and memory per request with each engine and protection, for page views, searches, JSON APIs, forms and attacks; sizing, tuning, how to reproduce the benchmark |
+| [Security testing](security-testing.md) | Detection and false positive rates of each engine by attack type and kind of input, what each engine misses, fuzzing of the parsers and decoders, findings and fixes; the full tables in [Detection results](detection-results.md) |
 | [Testing](testing.md) | Unit and end-to-end tests of bot protection, the CRS, ACME expiry notifications (with a fake ACME CA), geo filtering, API protection, business flow protection and denial of service protection, browser and live tests, test results |
 | [Development](development.md) | Tests, benchmarks, building, project layout |

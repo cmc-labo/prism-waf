@@ -9,6 +9,10 @@ PrismWAF has two kinds of tests:
   backend, and send it real HTTP requests. Some also drive headless
   Chromium.
 
+Detection and false positive rates on attack and legitimate test sets
+(`evaluation/`) and fuzzing are described in
+[Security testing](security-testing.md).
+
 | Feature | E2E tests | Results |
 |---------|-----------|---------|
 | [Bot protection](bot-protection.md) | [`bot_test.go`, `captcha_test.go`, `browser_test.go`, `live_test.go`](#bot-protection) | [2026-11-13](#results) |

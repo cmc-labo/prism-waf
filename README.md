@@ -83,6 +83,21 @@ JSON](docs/demo.gif)
 *A normal request passes, SQL injection gets `403 Forbidden`. Try it
 yourself with the [Docker Compose demo](#try-the-demo).*
 
+## Detection
+
+Measured on 267 attack payloads and 220 legitimate values, each in a
+query parameter, a form field and a JSON field:
+
+| Engine | Attacks blocked | SQL injection | XSS | Legitimate requests blocked |
+|--------|----------------:|--------------:|----:|----------------------------:|
+| Built-in signatures (default) | 84.5 % | 68.3 % | 98.8 % | 0.0 % |
+| OWASP CRS, paranoia level 1 | 92.7 % | 95.2 % | 98.8 % | 0.9 % |
+| OWASP CRS, paranoia level 2 | 96.1 % | 98.8 % | 98.8 % | 11.4 % |
+| Built-in + CRS level 1 (`-engine both`) | 97.7 % | 98.8 % | 100 % | 0.9 % |
+
+See [Security testing](docs/security-testing.md) for the method, results
+by attack type, what each engine misses, and fuzzing.
+
 ## Performance
 
 Measured on one ARM64 CPU core with mixed traffic (60 % page `GET`s,
@@ -262,6 +277,8 @@ detection mode, recipes and testing.
 - [Automatic certificates (ACME / Let's Encrypt)](docs/acme.md)
 - [Performance](docs/performance.md): throughput, latency, CPU and memory
   by engine and traffic pattern, sizing
+- [Security testing](docs/security-testing.md): detection and false
+  positive rates by engine and attack type, fuzzing
 - [Testing](docs/testing.md)
 - [Development](docs/development.md)
 

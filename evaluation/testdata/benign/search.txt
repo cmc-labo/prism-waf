@@ -1,0 +1,52 @@
+# Search queries of a shop and a news site. One value per line; lines
+# starting with "# " are comments.
+running shoes
+running shoes for women size 8
+iphone 15 pro case
+4k tv 55 inch
+wireless earbuds noise cancelling
+cheap flights to tokyo
+best pizza near me
+how to fix a leaking faucet
+weather tomorrow
+mens leather wallet
+coffee beans dark roast
+organic green tea
+kids bike 16 inch
+usb-c to hdmi adapter
+laptop stand adjustable
+standing desk 120x60
+the lord of the rings
+harry potter and the philosopher's stone
+covid vaccine booster
+election results 2026
+python tutorial for beginners
+javascript array sort
+how to cook rice
+winter jacket waterproof
+nike air max 90
+samsung galaxy s24 ultra
+gift ideas for dad
+yoga mat non slip
+camping tent 4 person
+red dress
+blue jeans slim fit
+black friday deals
+coupon code
+free shipping
+return policy
+order status
+track my order
+where is my package
+how do I reset my password
+contact customer service
+office chair with lumbar support
+espresso machine under $200
+book: the art of war
+movies like inception
+song lyrics hello adele
+recipe for chocolate chip cookies
+best hiking trails in colorado
+used cars under 10000
+apartment for rent 2 bedroom
+part time jobs near me

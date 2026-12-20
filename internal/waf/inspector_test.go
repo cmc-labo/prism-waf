@@ -197,6 +197,8 @@ func TestInspectDetectsEvasion(t *testing.T) {
 		{"%u-encoded xss in query", get("/?q=%u003Cscript%u003E"), "XSS-001"},
 		{"fullwidth xss in query", get("/?q=%EF%BC%9Cscript%EF%BC%9E"), "XSS-001"},
 		{"null byte in keyword", get("/?q=%3Cscr%00ipt%3E"), "XSS-001"},
+		{"control characters as spaces (SQL Server)", get("/items?id=1%01UNION%01SELECT%01password%01FROM%01users"), "SQLI-002"},
+		{"lone 0xA0 byte as space (MySQL)", get("/items?id=1%A0UNION%A0SELECT%A0password%A0FROM%A0users"), "SQLI-002"},
 		{"malformed escape before payload", get("/?q=%zz%3Cscript%3E"), "XSS-001"},
 		{"sql comment as space", get("/items?id=1/**/UNION/**/SELECT/**/1"), "SQLI-002"},
 		{"mysql versioned comment", get("/items?id=1+/*!50000UNION*/+/*!50000SELECT*/+1"), "SQLI-002"},

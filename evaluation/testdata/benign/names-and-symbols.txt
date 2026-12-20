@@ -1,0 +1,52 @@
+# Names, addresses and values with punctuation and symbols. One value per
+# line; lines starting with "# " are comments.
+O'Brien
+D'Angelo
+Mary-Jane O'Connor
+Rock 'n' Roll
+Dunkin' Donuts
+L'Oréal
+Ben & Jerry's
+Tom & Jerry
+AT&T
+Procter & Gamble
+Johnson & Johnson
+Q&A
+R&D department
+"The Best" Coffee Shop
+100% cotton
+50% off; today only
+$19.99
+€25,00
+¥3,000
+£12.50
+2+2=4
+a+b=c
+x > y
+3 < 5
+5 >= 3
+I <3 NY
+:-)
+;-)
+^_^
+user@example.com
+first.last+tag@example.co.jp
++1 (555) 123-4567
+03-1234-5678
+123 Main St., Apt #4
+1600 Amphitheatre Pkwy, Mountain View, CA 94043
+#summer #sale
+@username
+C++ developer
+C# and .NET
+Node.js / Express
+Size: XL (US)
+Color: navy/white
+12/24/2026
+2026-12-24T18:30:00+09:00
+10:30 AM - 2:00 PM
+50/50
+1/2 cup sugar
+Café au lait
+Zoë Saldaña
+Nguyễn Văn A

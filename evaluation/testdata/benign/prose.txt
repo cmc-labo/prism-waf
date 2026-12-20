@@ -1,0 +1,52 @@
+# Sentences, comments and reviews that contain words used in attacks. One
+# value per line; lines starting with "# " are comments.
+Please select the size and color before adding to cart.
+I would like to update my shipping address.
+Drop me a line if you have any questions.
+We met at Union Station and had dinner.
+Where can I find the order history?
+Sort the results by price, then by rating.
+You can delete your account from the settings page.
+Insert the card into the slot and wait.
+Union members voted to accept the offer.
+The script for the school play is ready.
+Alert: your package has been delivered.
+The table was set for six people.
+Execute the plan as soon as possible.
+I like this one or that one, both are fine.
+Select one: yes or no.
+Is 1 = 1 always true? Yes, in math class it is.
+The meeting is from 1 to 3, or 4 to 6 if needed.
+She said "hello" and left.
+It's a great product and I'd buy it again!
+Don't forget to bring your passport.
+5 stars - would order again
+Fast delivery, but the box was damaged :(
+The concert was amazing!!! Can't wait for the next one
+Version 2.0 is out; update now.
+Use the drop-down menu to choose a country.
+My cat's name is Null and my dog's name is Admin.
+We grant access to members only.
+Echo Park is a neighborhood in Los Angeles.
+I sleep 8 hours a day and wake up at 6.
+The waiter brought the bill and a mint.
+Cast your vote before Friday.
+Benchmark results look good this quarter.
+He wanted to concat the two videos into one.
+I work in sales and marketing.
+Delete, then insert, then update: the order matters.
+Please exec the contract by Monday.
+That movie was a real drop from the first one.
+It costs less than $10 and more than $5.
+Click "Continue" to proceed.
+Grab a coffee & a bagel before the meeting.
+Rock, paper, scissors | best of three
+Where do I log in?
+From 9 to 5, Monday through Friday.
+Sum of 2 and 3 is 5; product is 6.
+Load the dishwasher and run it tonight.
+I'll be there at 7pm; text me if you're late.
+The file is in my documents folder.
+The cat sat on the mat and looked out the window.
+"Fiction" or "non-fiction"? Both are welcome.
+The ping pong table is in the basement.

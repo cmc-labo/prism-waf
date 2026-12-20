@@ -26,6 +26,7 @@ payloads are detected (see [`internal/normalize`](../internal/normalize)):
 | Fullwidth / compatibility (NFKC) | `＜ｓｃｒｉｐｔ＞`             | `<script>`    |
 | Mixed case                     | `UnIoN SeLeCt`               | `union select`|
 | NUL and zero-width characters  | `<scr%00ipt>`                | `<script>`    |
+| Control characters as spaces   | `union%01select`             | `union select`|
 | Backslashes, `//`, `/./`       | `..\..\windows`              | `../../windows` |
 | Whitespace variations          | `union%09%0aselect`          | `union select`|
 | SQL comments                   | `union/**/select`            | `union select`|

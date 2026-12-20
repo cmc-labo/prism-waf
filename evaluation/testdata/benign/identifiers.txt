@@ -1,0 +1,41 @@
+# Identifiers, tokens, URLs and paths that applications pass around. One
+# value per line; lines starting with "# " are comments.
+550e8400-e29b-41d4-a716-446655440000
+SKU-12345-XL
+ORD-2026-000123
+INV/2026/12/0042
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+dGhpcyBpcyBqdXN0IGEgbm9ybWFsIG1lc3NhZ2U=
+SGVsbG8sIFdvcmxkIQ==
+aGVsbG8gd29ybGQ
+YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=
+AKIAIOSFODNN7EXAMPLE
+tok_visa_example_0001
+session_7f3a9c2e1b
+5d41402abc4b2a76b9719d911017c592
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+https://example.com/products?id=42&ref=home
+https://www.example.com/path/to/page.html#section-2
+http://localhost:3000/api/v1/users
+/images/2026/12/photo.jpg
+/static/css/main.css?v=1.2.3
+docs/getting-started.md
+src/components/Button.tsx
+./config/settings.yaml
+~/Downloads/report.pdf
+report_final_v2 (1).docx
+IMG_20261224_183000.HEIC
+192.168.1.10
+2001:db8::1
+00:1A:2B:3C:4D:5E
+v1.25.3
+1.0.0-beta.2+build.5
+utm_source=newsletter&utm_medium=email
+page=2&per_page=50&sort=-created_at
+filter[status]=active
+color=%23ff0000
+q=caf%C3%A9
+1234-5678-9012-3456
+4111 1111 1111 1111
+JP12 3456 7890 1234
+lat=35.6812&lng=139.7671
