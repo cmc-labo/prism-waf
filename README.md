@@ -118,6 +118,23 @@ On several cores, expect roughly cores ÷ CPU per request. See
 [Performance](docs/performance.md) for latency percentiles, other traffic
 patterns, memory, sizing and tuning.
 
+### Compared with ModSecurity
+
+Against ModSecurity v3 (nginx) with the same OWASP CRS, on the same core
+and traffic:
+
+| | PrismWAF, CRS PL1 | ModSecurity v3, CRS PL1 |
+|---|---:|---:|
+| Attacks blocked | 92.7 % | 92.7 % |
+| Legitimate requests blocked | 0.9 % | 0.9 % |
+| Mixed traffic, max throughput | 434 req/s | 182 req/s |
+| CPU per mixed request | 2.3 ms | 5.5 ms |
+| Peak memory, typical traffic | 59-67 MiB | 31-34 MiB |
+
+Same detection, payload by payload; PrismWAF needs 2 to 3 times less CPU,
+ModSecurity about half the memory. See
+[Comparison with ModSecurity](docs/modsecurity-comparison.md).
+
 ## Quick start
 
 ### Try the demo
@@ -279,6 +296,8 @@ detection mode, recipes and testing.
   by engine and traffic pattern, sizing
 - [Security testing](docs/security-testing.md): detection and false
   positive rates by engine and attack type, fuzzing
+- [Comparison with ModSecurity](docs/modsecurity-comparison.md):
+  detection, throughput, latency and memory with the same CRS
 - [Testing](docs/testing.md)
 - [Development](docs/development.md)
 

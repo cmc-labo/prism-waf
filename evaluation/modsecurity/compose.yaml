@@ -1,0 +1,64 @@
+# ModSecurity v3 (nginx) with the OWASP CRS, to run the detection evaluation
+# against it. See docs/modsecurity-comparison.md.
+#
+#   docker compose -f evaluation/modsecurity/compose.yaml up --build -d --wait
+#   PRISMWAF_EVAL_TARGETS="modsecurity PL1=http://127.0.0.1:8091,modsecurity PL2=http://127.0.0.1:8092,modsecurity CRS 4.31 PL1=http://127.0.0.1:8093" \
+#     PRISMWAF_EVAL_REPORT=$PWD/docs/benchmarks/modsecurity/detection.md \
+#     go test -run TestReport -timeout 30m ./evaluation/
+#   docker compose -f evaluation/modsecurity/compose.yaml down
+#
+# The image is pinned to CRS 4.25, the release line of the CRS that PrismWAF
+# embeds, so that differences come from the engines rather than the rules.
+name: prismwaf-modsecurity
+
+x-modsecurity: &modsecurity
+  image: owasp/modsecurity-crs:4.25.2-nginx-202612200312-lts
+  depends_on:
+    - app
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fs -o /dev/null http://127.0.0.1:8080/ || exit 1"]
+    interval: 2s
+    retries: 30
+
+services:
+  modsecurity-pl1:
+    <<: *modsecurity
+    ports:
+      - "127.0.0.1:8091:8080"
+    environment: &env
+      BACKEND: http://app:8081
+      BLOCKING_PARANOIA: "1"
+      ANOMALY_INBOUND: "5"
+      # As PrismWAF: inspect requests, not response bodies.
+      MODSEC_RESP_BODY_ACCESS: "off"
+      ACCESSLOG: /dev/null
+
+  modsecurity-pl2:
+    <<: *modsecurity
+    ports:
+      - "127.0.0.1:8092:8080"
+    environment:
+      <<: *env
+      BLOCKING_PARANOIA: "2"
+
+  # The latest CRS release, for what upgrading the CRS would change.
+  modsecurity-latest-pl1:
+    <<: *modsecurity
+    image: owasp/modsecurity-crs:4.31.0-nginx-202612200312
+    ports:
+      - "127.0.0.1:8093:8080"
+    environment: *env
+
+  # The echo server of examples/backend, which answers 200 to everything.
+  app:
+    build:
+      context: ../..
+      dockerfile_inline: |
+        FROM golang:1.25 AS build
+        WORKDIR /src
+        COPY go.mod go.sum ./
+        COPY examples/backend ./examples/backend
+        RUN CGO_ENABLED=0 go build -o /backend ./examples/backend
+        FROM gcr.io/distroless/static-debian12:nonroot
+        COPY --from=build /backend /backend
+        ENTRYPOINT ["/backend", "-listen", ":8081"]

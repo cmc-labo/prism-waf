@@ -109,6 +109,10 @@ requests per second.
 | `full` | Built-in signatures with every other protection: `-trusted-proxies`, `-rate-limit`, `-ban` with a jail, `-failure-limit`, `-max-client-requests`, `-bot-protection`, `-geo-db` with `-geo-block KP`, `-openapi`. The limits are set high enough not to reject the benchmark's traffic, so this measures their cost, not their effect |
 | `builtin-tls` | Built-in signatures over HTTPS (TLS 1.3, ECDSA P-256 certificate) |
 
+The benchmark can also run nginx with ModSecurity v3 and the same CRS in
+Docker (rulesets `nginx`, `modsec-pl1` and `modsec-pl2`), which it runs only
+when named: see [Comparison with ModSecurity](modsecurity-comparison.md).
+
 `-crs-max-args 4000` lets the 64 KB JSON body (3,400 values) through: with
 the default of 1000 it gets `400` (rule 9500001).
 
@@ -415,7 +419,7 @@ and `results.md` to `-out` (default `bench-results/`) after each ruleset.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-rulesets`, `-patterns` | all | Comma-separated names to run |
+| `-rulesets`, `-patterns` | all | Comma-separated names to run; the ModSecurity rulesets only when named |
 | `-runs` | `3` | Runs of each measurement; the report shows the median |
 | `-duration`, `-warmup` | `10s`, `2s` | Length of each measurement and of the warmup |
 | `-conns` | `32` | Connections at max throughput |

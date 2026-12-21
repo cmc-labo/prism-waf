@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -26,6 +27,9 @@ type engine struct {
 	name string
 	opts prismwaf.Options
 	crs  bool
+	// url, if set, is another WAF to send the requests to over HTTP
+	// instead of PrismWAF, e.g. ModSecurity (see externalEngines).
+	url string
 }
 
 var engines = []engine{
@@ -33,6 +37,28 @@ var engines = []engine{
 	{name: "crs PL1", opts: prismwaf.Options{Engine: prismwaf.EngineCRS}, crs: true},
 	{name: "crs PL2", opts: prismwaf.Options{Engine: prismwaf.EngineCRS, CRSParanoiaLevel: 2}, crs: true},
 	{name: "both", opts: prismwaf.Options{Engine: prismwaf.EngineBoth}, crs: true},
+}
+
+// externalEngines returns the WAFs named by PRISMWAF_EVAL_TARGETS, a
+// comma-separated list of name=URL, such as
+//
+//	PRISMWAF_EVAL_TARGETS="modsecurity PL1=http://127.0.0.1:8091,modsecurity PL2=http://127.0.0.1:8092"
+//
+// Each must forward clean requests to an application that answers 200.
+// See modsecurity/compose.yaml.
+func externalEngines(t testing.TB) []engine {
+	var out []engine
+	for _, v := range strings.Split(os.Getenv("PRISMWAF_EVAL_TARGETS"), ",") {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		name, u, ok := strings.Cut(v, "=")
+		if !ok {
+			t.Fatalf("PRISMWAF_EVAL_TARGETS: %q is not name=URL", v)
+		}
+		out = append(out, engine{name: strings.TrimSpace(name), url: strings.TrimRight(strings.TrimSpace(u), "/")})
+	}
+	return out
 }
 
 // Placements of a value in a request.
@@ -135,20 +161,26 @@ type outcome struct {
 
 func (o outcome) blocked() bool { return o.status != http.StatusOK }
 
-// run sends every sample in each of its placements through a WAF built with
-// opts and returns the outcomes, in the order of the samples.
-func run(t testing.TB, opts prismwaf.Options, samples []sample) []outcome {
+// run sends every sample in each of its placements through the WAF of e and
+// returns the outcomes, in the order of the samples.
+func run(t testing.TB, e engine, samples []sample) []outcome {
 	t.Helper()
-	opts.AuditLog = io.Discard
-	opts.Logger = slog.New(slog.DiscardHandler)
-	w, err := prismwaf.New(opts)
-	if err != nil {
-		t.Fatal(err)
+	var h http.Handler
+	if e.url != "" {
+		h = forwarder(t, e.url)
+	} else {
+		opts := e.opts
+		opts.AuditLog = io.Discard
+		opts.Logger = slog.New(slog.DiscardHandler)
+		w, err := prismwaf.New(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h = w.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			rw.WriteHeader(http.StatusOK)
+		}))
 	}
-	h := w.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
-		rw.WriteHeader(http.StatusOK)
-	}))
 
 	var out []outcome
 	for _, s := range samples {
@@ -178,6 +210,38 @@ func run(t testing.TB, opts prismwaf.Options, samples []sample) []outcome {
 	return out
 }
 
+// forwarder returns a handler that sends each request to the WAF at base
+// and answers with its status. A request that cannot be sent fails the
+// test: it would otherwise count as blocked.
+func forwarder(t testing.TB, base string) http.Handler {
+	client := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: &http.Transport{MaxIdleConnsPerHost: 16},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequest(r.Method, base+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			t.Errorf("%s: %v", base, err)
+			return
+		}
+		req.Header = r.Header.Clone()
+		req.Host = r.Host
+		req.ContentLength = r.ContentLength
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Errorf("%s %s: %v", r.Method, r.URL, err)
+			rw.WriteHeader(599)
+			return
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		rw.WriteHeader(resp.StatusCode)
+	})
+}
+
 // tally counts blocked requests.
 type tally struct{ blocked, total int }
 
@@ -203,19 +267,23 @@ type results struct {
 	elapsed                            map[string]time.Duration
 }
 
-func evaluate(t testing.TB, withCRS bool) *results {
+func evaluate(t testing.TB, withCRS, withExternal bool) *results {
 	t.Helper()
 	res := &results{attacks: map[string][]outcome{}, benign: map[string][]outcome{}, elapsed: map[string]time.Duration{}}
 	var attacks, benign []sample
 	res.attackCategories, attacks = loadCorpus(t, "attacks")
 	res.benignCategories, benign = loadCorpus(t, "benign")
-	for _, e := range engines {
+	all := engines
+	if withExternal {
+		all = append(slices.Clip(all), externalEngines(t)...)
+	}
+	for _, e := range all {
 		if e.crs && !withCRS {
 			continue
 		}
 		start := time.Now()
-		res.attacks[e.name] = run(t, e.opts, attacks)
-		res.benign[e.name] = run(t, e.opts, benign)
+		res.attacks[e.name] = run(t, e, attacks)
+		res.benign[e.name] = run(t, e, benign)
 		res.elapsed[e.name] = time.Since(start)
 		res.engines = append(res.engines, e)
 	}
@@ -254,7 +322,7 @@ func total(outs []outcome, keep func(outcome) bool) tally {
 // docs/detection-results.md, so that a change that makes detection worse
 // fails here.
 func TestDetection(t *testing.T) {
-	res := evaluate(t, !testing.Short())
+	res := evaluate(t, !testing.Short(), false)
 
 	// Minimum detection rate in percent, over every placement.
 	minDetection := map[string]map[string]float64{
@@ -295,14 +363,26 @@ func TestReport(t *testing.T) {
 	if path == "" {
 		t.Skip("set PRISMWAF_EVAL_REPORT to a file name to write the report")
 	}
-	res := evaluate(t, true)
-	if err := os.WriteFile(path, []byte(report(res)), 0o644); err != nil {
+	res := evaluate(t, true, true)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The report links to docs/security-testing.md, relative to where it is.
+	docs, _ := filepath.Abs(filepath.Join("..", "docs"))
+	docsLink, err := filepath.Rel(filepath.Dir(abs), docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(report(res, filepath.ToSlash(docsLink))), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("wrote %s", path)
 }
 
-func report(res *results) string {
+// report returns the results as Markdown; docs is the path from the report
+// to the docs directory.
+func report(res *results, docs string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	header := func(first string) {
@@ -342,12 +422,26 @@ func report(res *results) string {
 	}
 
 	p("# Detection results\n\n")
-	p("Generated by `PRISMWAF_EVAL_REPORT=../docs/detection-results.md go test -run TestReport ./evaluation/`\n")
-	p("on %s with %s (%s/%s). See [Security testing](security-testing.md)\n", time.Now().Format("2006-01-02"), runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	var external []string
+	for _, e := range res.engines {
+		if e.url != "" {
+			external = append(external, "`"+e.name+"`")
+		}
+	}
+	if len(external) == 0 {
+		p("Generated by `PRISMWAF_EVAL_REPORT=../docs/detection-results.md go test -run TestReport ./evaluation/`\n")
+	} else {
+		p("Generated by `PRISMWAF_EVAL_TARGETS=... PRISMWAF_EVAL_REPORT=... go test -run TestReport ./evaluation/`\n")
+	}
+	p("on %s with %s (%s/%s). See [Security testing](%s)\n", time.Now().Format("2006-01-02"), runtime.Version(), runtime.GOOS, runtime.GOARCH, path.Join(docs, "security-testing.md"))
 	p("for the method and how to read these numbers.\n\n")
 	p("Engines: `builtin` is the built-in signatures, `crs PL1` and `crs PL2`\n")
 	p("the OWASP Core Rule Set at paranoia level 1 (the default) and 2 with\n")
-	p("anomaly threshold 5, `both` the signatures and the CRS at level 1.\n\n")
+	p("anomaly threshold 5, `both` the signatures and the CRS at level 1.\n")
+	if len(external) > 0 {
+		p("%s: other WAFs, sent the same requests over HTTP.\n", strings.Join(external, ", "))
+	}
+	p("\n")
 
 	p("## Detection rate by attack type\n\n")
 	p("Blocked attack requests, over every placement of each payload.\n\n")

@@ -63,7 +63,8 @@ internal/alert/      alerts when the rate limits are triggered too often
 internal/bot/        bot score, categories, DNS verification of bots, proof-of-work and CAPTCHA challenges
 e2e/                 end-to-end tests of the binary (build tag e2e)
 evaluation/          detection and false positive rates on attack and legitimate test sets
-bench/               performance benchmark of the binary (go run ./bench)
+                     (modsecurity/: ModSecurity in Docker Compose, to evaluate it too)
+bench/               performance benchmark of the binary (go run ./bench), also of ModSecurity
 examples/backend/    echo server for local testing
 examples/library/    application that embeds PrismWAF with the prismwaf package
 examples/library-protections/  the same with geo filtering and bot protection

@@ -13,7 +13,9 @@ requests, and how its input handling holds up against arbitrary data.
 - [Reproducing](#reproducing)
 
 The full tables, with every missed payload and every blocked legitimate
-value, are in [Detection results](detection-results.md).
+value, are in [Detection results](detection-results.md). The same
+evaluation run against ModSecurity is in
+[Comparison with ModSecurity](modsecurity-comparison.md#detection).
 
 ## Summary
 

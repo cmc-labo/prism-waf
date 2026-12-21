@@ -25,6 +25,8 @@ type ruleset struct {
 	goProxy bool
 	tls     bool
 	args    func(e *env) []string
+	// modsec runs ModSecurity in a container instead of PrismWAF.
+	modsec *modsec
 	// patterns limits the patterns, for rulesets that only make sense
 	// with some.
 	patterns []string
@@ -203,13 +205,20 @@ var rulesets = []ruleset{
 				"-openapi", e.openAPI,
 			}
 		}},
+	// ModSecurity v3 with the same CRS, for comparison: see
+	// docs/modsecurity-comparison.md. They need Docker and the image.
+	{name: "nginx", desc: "nginx in the ModSecurity image with ModSecurity's rule engine off: the cost of proxying alone", modsec: &modsec{engine: "off"}},
+	{name: "modsec-pl1", desc: "ModSecurity v3 (nginx) with the OWASP CRS, paranoia level 1", modsec: &modsec{engine: "on", paranoia: 1}},
+	{name: "modsec-pl2", desc: "ModSecurity v3 (nginx) with the OWASP CRS, paranoia level 2, rule 942200 excluded for item names", modsec: &modsec{engine: "on", paranoia: 2, exclusion: true}},
 	{name: "builtin-tls", desc: "Built-in signatures, HTTPS (TLS 1.3, ECDSA P-256)", tls: true,
 		args:     func(e *env) []string { return []string{"-tls-cert", e.cert, "-tls-key", e.key} },
 		patterns: []string{"get", "get-newconn"}},
 }
 
-// crsExclusions are the exclusions of the crs-pl2 ruleset.
-const crsExclusions = `SecRuleUpdateTargetById 942200 "!ARGS:/^json\.items\.[0-9]+\.name$/"
+// crsExclusions are the exclusions of the crs-pl2 and modsec-pl2 rulesets.
+// Coraza names the arguments json.items.0.name, ModSecurity
+// json.items.array_0.name.
+const crsExclusions = `SecRuleUpdateTargetById 942200 "!ARGS:/^json\.items\.(?:array_)?[0-9]+\.name$/"
 `
 
 // openAPIDoc describes the API of the patterns: requests to it are valid.
