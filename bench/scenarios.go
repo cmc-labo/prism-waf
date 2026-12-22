@@ -27,6 +27,8 @@ type ruleset struct {
 	args    func(e *env) []string
 	// modsec runs ModSecurity in a container instead of PrismWAF.
 	modsec *modsec
+	// nginx runs nginx alone in a container instead of PrismWAF.
+	nginx *plainNginx
 	// coraza, if positive, runs the go-proxy behind Coraza's own
 	// middleware with the CRS at this paranoia level instead of PrismWAF.
 	coraza int
@@ -219,6 +221,15 @@ var rulesets = []ruleset{
 	{name: "nginx", desc: "nginx in the ModSecurity image with ModSecurity's rule engine off: the cost of proxying alone", modsec: &modsec{engine: "off"}},
 	{name: "modsec-pl1", desc: "ModSecurity v3 (nginx) with the OWASP CRS, paranoia level 1", modsec: &modsec{engine: "on", paranoia: 1}},
 	{name: "modsec-pl2", desc: "ModSecurity v3 (nginx) with the OWASP CRS, paranoia level 2, rule 942200 excluded for item names", modsec: &modsec{engine: "on", paranoia: 2, exclusion: true}},
+	// nginx alone, from the official image, for comparison: see
+	// docs/nginx-comparison.md. They need Docker and the image.
+	{name: "nginx-alone", desc: "nginx alone (official image, no WAF module), no access log", nginx: &plainNginx{}},
+	{name: "nginx-alone-log", desc: "nginx alone with its default access log to a file", nginx: &plainNginx{accessLog: true},
+		patterns: []string{"get", "mixed"}},
+	{name: "nginx-alone-limits", desc: "nginx alone with limit_req and limit_conn per address (limits above the load), timeouts and a body size limit", nginx: &plainNginx{limits: true},
+		patterns: []string{"get", "mixed"}},
+	{name: "nginx-alone-tls", desc: "nginx alone, HTTPS (TLS 1.3, ECDSA P-256), no access log", nginx: &plainNginx{tls: true}, tls: true,
+		patterns: []string{"get", "get-newconn"}},
 	{name: "builtin-tls", desc: "Built-in signatures, HTTPS (TLS 1.3, ECDSA P-256)", tls: true,
 		args:     func(e *env) []string { return []string{"-tls-cert", e.cert, "-tls-key", e.key} },
 		patterns: []string{"get", "get-newconn"}},

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Send raw, malformed HTTP/1.1 requests to each target and print the
+status of each as a Markdown table. See docs/nginx-comparison.md.
+
+    python3 evaluation/nginx/malformed.py nginx=127.0.0.1:8094 PrismWAF=127.0.0.1:8080
+
+A target that forwards a request to an application answering 200 shows
+200; "closed" means that it closed the connection without a response.
+"""
+import socket, sys
+
+CASES = [
+    ("Path traversal above the root", b"GET /../../etc/passwd HTTP/1.1\r\nHost: x\r\n\r\n"),
+    ("Encoded path traversal", b"GET /static/%2e%2e/%2e%2e/etc/passwd HTTP/1.1\r\nHost: x\r\n\r\n"),
+    ("Path traversal with encoded slashes", b"GET /static/..%2f..%2fetc%2fpasswd HTTP/1.1\r\nHost: x\r\n\r\n"),
+    ("Content-Length and Transfer-Encoding", b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+    ("Two different Content-Length", b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab"),
+    ("Transfer-Encoding not chunked", b"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n"),
+    ("Space before the colon", b"GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n"),
+    ("Obsolete line folding", b"GET / HTTP/1.1\r\nHost: x\r\nX-A: a\r\n b\r\n\r\n"),
+    ("No Host header", b"GET / HTTP/1.1\r\n\r\n"),
+    ("Two Host headers", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"),
+    ("Invalid method", b"G(T / HTTP/1.1\r\nHost: x\r\n\r\n"),
+    ("NUL in a header value", b"GET / HTTP/1.1\r\nHost: x\r\nX-A: a\x00b\r\n\r\n"),
+    ("16 KB Cookie header", b"GET / HTTP/1.1\r\nHost: x\r\nCookie: a=" + b"x" * 16384 + b"\r\n\r\n"),
+    ("10 KB URL", b"GET /?q=" + b"x" * 10240 + b" HTTP/1.1\r\nHost: x\r\n\r\n"),
+    ("200 headers", b"GET / HTTP/1.1\r\nHost: x\r\n" + b"".join(b"X-H%d: v\r\n" % i for i in range(200)) + b"\r\n"),
+    ("2 MB body", b"POST / HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 2097152\r\n\r\n" + b"x" * 2097152),
+]
+
+
+def status(addr, raw):
+    host, port = addr.rsplit(":", 1)
+    s = socket.create_connection((host, int(port)), timeout=5)
+    try:
+        s.sendall(raw)
+        data = b""
+        while b"\r\n" not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except (ConnectionResetError, BrokenPipeError):
+        return "reset"
+    except socket.timeout:
+        return "timeout"
+    finally:
+        s.close()
+    if not data:
+        return "closed"
+    return data.split(b"\r\n", 1)[0].split(b" ")[1].decode()
+
+
+def main():
+    targets = [t.split("=", 1) for t in sys.argv[1:]]
+    print("| Request | " + " | ".join(n for n, _ in targets) + " |")
+    print("|---|" + "---|" * len(targets))
+    for name, raw in CASES:
+        print("| %s | %s |" % (name, " | ".join(status(a, raw) for _, a in targets)))
+
+
+main()

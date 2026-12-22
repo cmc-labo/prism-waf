@@ -17,7 +17,8 @@ value, are in [Detection results](detection-results.md). The same
 evaluation run against ModSecurity is in
 [Comparison with ModSecurity](modsecurity-comparison.md#detection), and
 against Coraza's own middleware in
-[Comparison with Coraza](coraza-comparison.md#detection).
+[Comparison with Coraza](coraza-comparison.md#detection), and against nginx
+alone in [Comparison with nginx alone](nginx-comparison.md#detection).
 
 ## Summary
 

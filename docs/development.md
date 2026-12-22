@@ -64,8 +64,9 @@ internal/bot/        bot score, categories, DNS verification of bots, proof-of-w
 internal/plaincoraza/ Coraza's own middleware with the CRS, only for comparisons
 e2e/                 end-to-end tests of the binary (build tag e2e)
 evaluation/          detection and false positive rates on attack and legitimate test sets
-                     (modsecurity/: ModSecurity in Docker Compose, to evaluate it too)
-bench/               performance benchmark of the binary (go run ./bench), also of ModSecurity and Coraza
+                     (modsecurity/: ModSecurity in Docker Compose, to evaluate it too;
+                     nginx/: nginx alone, and malformed.py, raw malformed requests)
+bench/               performance benchmark of the binary (go run ./bench), also of ModSecurity, Coraza and nginx
 examples/backend/    echo server for local testing
 examples/library/    application that embeds PrismWAF with the prismwaf package
 examples/library-protections/  the same with geo filtering and bot protection

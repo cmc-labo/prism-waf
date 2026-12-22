@@ -141,6 +141,12 @@ rejects attacks hidden after more than 1,000 arguments, which Coraza's
 middleware lets through, and bounds the memory of concurrent inspections.
 See [Comparison with Coraza](docs/coraza-comparison.md).
 
+Against nginx alone, without a WAF module: nginx forwarded every attack of
+the test corpus (PrismWAF's built-in signatures block 84.5 %, with the CRS
+97.7 %), at 13 µs of CPU per request against PrismWAF's 168 µs. Proxying
+is cheap in both; the inspection is the cost. See
+[Comparison with nginx alone](docs/nginx-comparison.md).
+
 ## Quick start
 
 ### Try the demo
@@ -306,6 +312,8 @@ detection mode, recipes and testing.
   detection, throughput, latency and memory with the same CRS
 - [Comparison with Coraza](docs/coraza-comparison.md): PrismWAF against
   Coraza's own middleware with the same CRS
+- [Comparison with nginx alone](docs/nginx-comparison.md): what PrismWAF
+  adds to a plain reverse proxy, and what it costs
 - [Testing](docs/testing.md)
 - [Development](docs/development.md)
 

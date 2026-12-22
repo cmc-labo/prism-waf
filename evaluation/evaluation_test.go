@@ -470,7 +470,7 @@ func report(res *results, docs string) string {
 	p("the OWASP Core Rule Set at paranoia level 1 (the default) and 2 with\n")
 	p("anomaly threshold 5, `both` the signatures and the CRS at level 1.\n")
 	if len(external) > 0 {
-		p("%s: other WAFs, sent the same requests (`coraza`: Coraza's own\n", strings.Join(external, ", "))
+		p("%s: other WAFs or proxies, sent the same requests (`coraza`: Coraza's own\n", strings.Join(external, ", "))
 		p("middleware with the CRS, without PrismWAF; others over HTTP).\n")
 	}
 	p("\n")

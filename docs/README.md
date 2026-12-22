@@ -27,5 +27,6 @@
 | [Security testing](security-testing.md) | Detection and false positive rates of each engine by attack type and kind of input, what each engine misses, fuzzing of the parsers and decoders, findings and fixes; the full tables in [Detection results](detection-results.md) |
 | [Comparison with ModSecurity](modsecurity-comparison.md) | ModSecurity v3 (nginx) and PrismWAF with the same OWASP CRS, measured on the same machine: detection and false positives payload by payload, throughput, CPU time, latency and memory; other differences; how to reproduce |
 | [Comparison with Coraza](coraza-comparison.md) | PrismWAF against Coraza's own `net/http` middleware with the same CRS: detection, the argument limit, concurrency and memory, CPU time; how to reproduce |
+| [Comparison with nginx alone](nginx-comparison.md) | PrismWAF against nginx without a WAF module: detection, malformed requests, CPU, TLS, latency and memory, features, using both; how to reproduce |
 | [Testing](testing.md) | Unit and end-to-end tests of bot protection, the CRS, ACME expiry notifications (with a fake ACME CA), geo filtering, API protection, business flow protection and denial of service protection, browser and live tests, test results |
 | [Development](development.md) | Tests, benchmarks, building, project layout |

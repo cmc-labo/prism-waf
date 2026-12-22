@@ -113,7 +113,9 @@ The benchmark can also run nginx with ModSecurity v3 and the same CRS in
 Docker (rulesets `nginx`, `modsec-pl1` and `modsec-pl2`), which it runs only
 when named: see [Comparison with ModSecurity](modsecurity-comparison.md).
 Likewise `coraza-pl1` and `coraza-pl2` run Coraza's own middleware with the
-CRS: see [Comparison with Coraza](coraza-comparison.md).
+CRS: see [Comparison with Coraza](coraza-comparison.md). The `nginx-alone`
+rulesets run nginx from the official image without any WAF module: see
+[Comparison with nginx alone](nginx-comparison.md).
 
 `-crs-max-args 4000` lets the 64 KB JSON body (3,400 values) through: with
 the default of 1000 it gets `400` (rule 9500001).
@@ -421,7 +423,7 @@ and `results.md` to `-out` (default `bench-results/`) after each ruleset.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-rulesets`, `-patterns` | all | Comma-separated names to run; the ModSecurity rulesets only when named |
+| `-rulesets`, `-patterns` | all | Comma-separated names to run; the rulesets of ModSecurity, Coraza and nginx only when named |
 | `-runs` | `3` | Runs of each measurement; the report shows the median |
 | `-duration`, `-warmup` | `10s`, `2s` | Length of each measurement and of the warmup |
 | `-conns` | `32` | Connections at max throughput |

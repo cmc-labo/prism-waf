@@ -6,6 +6,7 @@
 //	go run ./bench -rulesets builtin,crs-pl1 -patterns get,json-1k -runs 1 -duration 5s
 //	go run ./bench -rulesets go-proxy,crs-pl1,nginx,modsec-pl1   # against ModSecurity, needs Docker
 //	go run ./bench -rulesets go-proxy,crs-pl1,coraza-pl1         # against Coraza's own middleware
+//	go run ./bench -rulesets go-proxy,builtin,nginx-alone        # against nginx alone, needs Docker
 //
 // PrismWAF runs as a separate process on -waf-cpus (with GOMAXPROCS set to
 // their number); the load generator and the backend run in this process on
@@ -136,7 +137,7 @@ func main() {
 	flag.IntVar(&o.conns, "conns", 32, "connections of the throughput measurements")
 	flag.IntVar(&o.rateConns, "rate-conns", 64, "maximum connections of the fixed-rate measurements")
 	flag.IntVar(&o.runs, "runs", 3, "runs of everything; the report gives the median")
-	flag.StringVar(&rs, "rulesets", "", "comma-separated rulesets (default: all but those of other WAFs: coraza-*, nginx, modsec-*)")
+	flag.StringVar(&rs, "rulesets", "", "comma-separated rulesets (default: all but those of other WAFs and proxies: coraza-*, nginx*, modsec-*)")
 	flag.StringVar(&ps, "patterns", "", "comma-separated patterns (default: all)")
 	flag.Float64Var(&o.lightRate, "light-rate", 200, "requests per second of the light-load latency measurements; 0 skips them")
 	flag.BoolVar(&o.halfLoad, "half-load", true, "measure latency at half of the max throughput")
@@ -249,7 +250,7 @@ func run(o options) error {
 				continue
 			}
 			// The rulesets of other WAFs, for comparison: only when named.
-			if len(o.rulesets) == 0 && (rs.modsec != nil || rs.coraza > 0) {
+			if len(o.rulesets) == 0 && rs.other() {
 				continue
 			}
 			res, err := runRuleset(o, e, rs, run)
@@ -315,7 +316,7 @@ type wafProcess struct {
 	cmd  *exec.Cmd
 	addr string
 	log  *os.File
-	// container is set for the modsec rulesets, whose processes run in a
+	// container is set for the modsec and nginx rulesets, whose processes run in a
 	// container rather than as cmd.
 	container *container
 	// exited is closed when the process has ended; err is then how.
@@ -355,6 +356,11 @@ func startWAF(o options, e *env, rs ruleset) (*wafProcess, error) {
 		if args, err = containerArgs(o, e, rs, addr, cidfile); err != nil {
 			return nil, err
 		}
+	case rs.nginx != nil:
+		name = "docker"
+		if args, err = nginxArgs(o, e, rs, addr, cidfile); err != nil {
+			return nil, err
+		}
 	case rs.goProxy || rs.coraza > 0:
 		if name, err = os.Executable(); err != nil {
 			return nil, err
@@ -369,11 +375,11 @@ func startWAF(o options, e *env, rs ruleset) (*wafProcess, error) {
 	default:
 		args = append(args, rs.args(e)...)
 	}
-	if o.wafCPUs != "" && rs.modsec == nil {
+	if o.wafCPUs != "" && !rs.inContainer() {
 		args = append([]string{"-c", o.wafCPUs, name}, args...)
 		name = "taskset"
 	}
-	if o.wafMemoryMax != "" && rs.modsec == nil {
+	if o.wafMemoryMax != "" && !rs.inContainer() {
 		// The scope runs the command in this process, so its PID is the
 		// WAF's; the kernel kills it at the limit.
 		args = append([]string{"--user", "--scope", "-q", "-p", "MemoryMax=" + o.wafMemoryMax, "-p", "MemorySwapMax=0", name}, args...)
@@ -406,7 +412,7 @@ func startWAF(o options, e *env, rs ruleset) (*wafProcess, error) {
 	for deadline := time.Now().Add(60 * time.Second); ; {
 		if status, err := c.do(t.requests[0]); err == nil && status == 200 {
 			c.close()
-			if rs.modsec != nil {
+			if rs.inContainer() {
 				if w.container, err = findContainer(cidfile); err != nil {
 					w.stop()
 					return nil, err
