@@ -15,7 +15,9 @@ requests, and how its input handling holds up against arbitrary data.
 The full tables, with every missed payload and every blocked legitimate
 value, are in [Detection results](detection-results.md). The same
 evaluation run against ModSecurity is in
-[Comparison with ModSecurity](modsecurity-comparison.md#detection).
+[Comparison with ModSecurity](modsecurity-comparison.md#detection), and
+against Coraza's own middleware in
+[Comparison with Coraza](coraza-comparison.md#detection).
 
 ## Summary
 

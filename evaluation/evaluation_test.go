@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmc-labo/prism-waf/internal/plaincoraza"
 	"github.com/cmc-labo/prism-waf/prismwaf"
 )
 
@@ -30,6 +31,19 @@ type engine struct {
 	// url, if set, is another WAF to send the requests to over HTTP
 	// instead of PrismWAF, e.g. ModSecurity (see externalEngines).
 	url string
+	// wrap, if set, is another WAF in this process instead of PrismWAF.
+	wrap func(http.Handler) (http.Handler, error)
+}
+
+// corazaEngines are Coraza's own middleware with the CRS, without PrismWAF,
+// evaluated when PRISMWAF_EVAL_CORAZA is set. See docs/coraza-comparison.md.
+var corazaEngines = []engine{
+	{name: "coraza PL1", crs: true, wrap: func(h http.Handler) (http.Handler, error) {
+		return plaincoraza.Wrap(h, plaincoraza.Config{})
+	}},
+	{name: "coraza PL2", crs: true, wrap: func(h http.Handler) (http.Handler, error) {
+		return plaincoraza.Wrap(h, plaincoraza.Config{ParanoiaLevel: 2})
+	}},
 }
 
 var engines = []engine{
@@ -166,9 +180,26 @@ func (o outcome) blocked() bool { return o.status != http.StatusOK }
 func run(t testing.TB, e engine, samples []sample) []outcome {
 	t.Helper()
 	var h http.Handler
-	if e.url != "" {
+	ok := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		rw.WriteHeader(http.StatusOK)
+	})
+	switch {
+	case e.url != "":
 		h = forwarder(t, e.url)
-	} else {
+	case e.wrap != nil:
+		// Over a real HTTP connection: requests built with httptest lack
+		// the Content-Length header that clients send, and Coraza's
+		// middleware does not add it (PrismWAF does), so CRS rule 920180
+		// would count against every body.
+		wrapped, err := e.wrap(ok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(wrapped)
+		defer srv.Close()
+		h = forwarder(t, srv.URL)
+	default:
 		opts := e.opts
 		opts.AuditLog = io.Discard
 		opts.Logger = slog.New(slog.DiscardHandler)
@@ -176,10 +207,7 @@ func run(t testing.TB, e engine, samples []sample) []outcome {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h = w.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-			io.Copy(io.Discard, r.Body)
-			rw.WriteHeader(http.StatusOK)
-		}))
+		h = w.Middleware(ok)
 	}
 
 	var out []outcome
@@ -275,6 +303,9 @@ func evaluate(t testing.TB, withCRS, withExternal bool) *results {
 	res.benignCategories, benign = loadCorpus(t, "benign")
 	all := engines
 	if withExternal {
+		if os.Getenv("PRISMWAF_EVAL_CORAZA") != "" {
+			all = append(slices.Clip(all), corazaEngines...)
+		}
 		all = append(slices.Clip(all), externalEngines(t)...)
 	}
 	for _, e := range all {
@@ -424,7 +455,7 @@ func report(res *results, docs string) string {
 	p("# Detection results\n\n")
 	var external []string
 	for _, e := range res.engines {
-		if e.url != "" {
+		if e.url != "" || e.wrap != nil {
 			external = append(external, "`"+e.name+"`")
 		}
 	}
@@ -439,7 +470,8 @@ func report(res *results, docs string) string {
 	p("the OWASP Core Rule Set at paranoia level 1 (the default) and 2 with\n")
 	p("anomaly threshold 5, `both` the signatures and the CRS at level 1.\n")
 	if len(external) > 0 {
-		p("%s: other WAFs, sent the same requests over HTTP.\n", strings.Join(external, ", "))
+		p("%s: other WAFs, sent the same requests (`coraza`: Coraza's own\n", strings.Join(external, ", "))
+		p("middleware with the CRS, without PrismWAF; others over HTTP).\n")
 	}
 	p("\n")
 

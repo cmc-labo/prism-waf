@@ -5,6 +5,7 @@
 //	go run ./bench                                   # everything, ~25 minutes a run
 //	go run ./bench -rulesets builtin,crs-pl1 -patterns get,json-1k -runs 1 -duration 5s
 //	go run ./bench -rulesets go-proxy,crs-pl1,nginx,modsec-pl1   # against ModSecurity, needs Docker
+//	go run ./bench -rulesets go-proxy,crs-pl1,coraza-pl1         # against Coraza's own middleware
 //
 // PrismWAF runs as a separate process on -waf-cpus (with GOMAXPROCS set to
 // their number); the load generator and the backend run in this process on
@@ -43,6 +44,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/cmc-labo/prism-waf/internal/geo/geotest"
+	"github.com/cmc-labo/prism-waf/internal/plaincoraza"
 )
 
 type options struct {
@@ -55,6 +57,7 @@ type options struct {
 	lightRate          float64
 	halfLoad           bool
 	wafCPUs, benchCPUs string
+	wafMemoryMax       string
 	out                string
 }
 
@@ -133,19 +136,31 @@ func main() {
 	flag.IntVar(&o.conns, "conns", 32, "connections of the throughput measurements")
 	flag.IntVar(&o.rateConns, "rate-conns", 64, "maximum connections of the fixed-rate measurements")
 	flag.IntVar(&o.runs, "runs", 3, "runs of everything; the report gives the median")
-	flag.StringVar(&rs, "rulesets", "", "comma-separated rulesets (default: all but those that run ModSecurity in Docker)")
+	flag.StringVar(&rs, "rulesets", "", "comma-separated rulesets (default: all but those of other WAFs: coraza-*, nginx, modsec-*)")
 	flag.StringVar(&ps, "patterns", "", "comma-separated patterns (default: all)")
 	flag.Float64Var(&o.lightRate, "light-rate", 200, "requests per second of the light-load latency measurements; 0 skips them")
 	flag.BoolVar(&o.halfLoad, "half-load", true, "measure latency at half of the max throughput")
 	flag.StringVar(&o.wafCPUs, "waf-cpus", "1", `CPUs to run PrismWAF on (taskset list); "" does not pin`)
 	flag.StringVar(&o.benchCPUs, "bench-cpus", "0", `CPUs to run the load generator and backend on; "" does not pin`)
+	flag.StringVar(&o.wafMemoryMax, "waf-memory-max", "", `memory limit of the WAF process, e.g. "800M", without swap, in a systemd user scope; "" for none`)
 	flag.StringVar(&o.out, "out", "bench-results", "directory to write results.json and results.md to")
 	list := flag.Bool("list", false, "list the rulesets and patterns and exit")
 	serveProxy := flag.String("serve-proxy", "", "run the minimal reverse proxy of the go-proxy ruleset on this address (internal)")
 	proxyBackend := flag.String("proxy-backend", "", "backend address of -serve-proxy (internal)")
+	corazaPL := flag.Int("coraza", 0, "with -serve-proxy, inspect with Coraza's middleware and the CRS at this paranoia level (internal)")
+	corazaRules := flag.String("coraza-rules", "", "with -coraza, a SecLang file to load after the CRS (internal)")
+	corazaAudit := flag.String("coraza-audit-log", "", "with -coraza, the audit log file (internal)")
 	flag.Parse()
 	if *serveProxy != "" {
-		log.Fatal(runGoProxy(*serveProxy, *proxyBackend))
+		var wrap func(http.Handler) (http.Handler, error)
+		if *corazaPL > 0 {
+			cfg := plaincoraza.Config{ParanoiaLevel: *corazaPL, MaxArgs: 4000, AuditLog: *corazaAudit}
+			if *corazaRules != "" {
+				cfg.RulesAfter = []string{*corazaRules}
+			}
+			wrap = func(h http.Handler) (http.Handler, error) { return plaincoraza.Wrap(h, cfg) }
+		}
+		log.Fatal(runGoProxy(*serveProxy, *proxyBackend, wrap))
 	}
 	if *list {
 		for _, r := range rulesets {
@@ -217,7 +232,7 @@ func run(o options) error {
 
 	rep := Report{Date: time.Now().UTC().Format(time.RFC3339), Host: hostInfo(o), Options: map[string]any{
 		"duration": o.duration.String(), "warmup": o.warmup.String(), "conns": o.conns, "rate_conns": o.rateConns,
-		"runs": o.runs, "light_rate": o.lightRate, "half_load": o.halfLoad,
+		"runs": o.runs, "light_rate": o.lightRate, "half_load": o.halfLoad, "waf_memory_max": o.wafMemoryMax,
 	}}
 	for _, p := range patterns {
 		rep.Patterns = append(rep.Patterns, NameDoc{p.name, p.desc})
@@ -233,8 +248,8 @@ func run(o options) error {
 			if len(o.rulesets) > 0 && !slices.Contains(o.rulesets, rs.name) {
 				continue
 			}
-			// The ModSecurity rulesets need Docker: only when named.
-			if len(o.rulesets) == 0 && rs.modsec != nil {
+			// The rulesets of other WAFs, for comparison: only when named.
+			if len(o.rulesets) == 0 && (rs.modsec != nil || rs.coraza > 0) {
 				continue
 			}
 			res, err := runRuleset(o, e, rs, run)
@@ -340,17 +355,29 @@ func startWAF(o options, e *env, rs ruleset) (*wafProcess, error) {
 		if args, err = containerArgs(o, e, rs, addr, cidfile); err != nil {
 			return nil, err
 		}
-	case rs.goProxy:
+	case rs.goProxy || rs.coraza > 0:
 		if name, err = os.Executable(); err != nil {
 			return nil, err
 		}
 		args = []string{"-serve-proxy", addr, "-proxy-backend", e.backend}
+		if rs.coraza > 0 {
+			args = append(args, "-coraza", strconv.Itoa(rs.coraza), "-coraza-audit-log", audit)
+			if rs.exclusions {
+				args = append(args, "-coraza-rules", e.crsExclusions)
+			}
+		}
 	default:
 		args = append(args, rs.args(e)...)
 	}
 	if o.wafCPUs != "" && rs.modsec == nil {
 		args = append([]string{"-c", o.wafCPUs, name}, args...)
 		name = "taskset"
+	}
+	if o.wafMemoryMax != "" && rs.modsec == nil {
+		// The scope runs the command in this process, so its PID is the
+		// WAF's; the kernel kills it at the limit.
+		args = append([]string{"--user", "--scope", "-q", "-p", "MemoryMax=" + o.wafMemoryMax, "-p", "MemorySwapMax=0", name}, args...)
+		name = "systemd-run"
 	}
 	logf, err := os.Create(filepath.Join(e.dir, "prismwaf-"+rs.name+".log"))
 	if err != nil {

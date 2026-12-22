@@ -135,6 +135,12 @@ Same detection, payload by payload; PrismWAF needs 2 to 3 times less CPU,
 ModSecurity about half the memory. See
 [Comparison with ModSecurity](docs/modsecurity-comparison.md).
 
+Against Coraza's own `net/http` middleware with the same CRS (PrismWAF
+runs the CRS with Coraza), detection and CPU time are the same; PrismWAF
+rejects attacks hidden after more than 1,000 arguments, which Coraza's
+middleware lets through, and bounds the memory of concurrent inspections.
+See [Comparison with Coraza](docs/coraza-comparison.md).
+
 ## Quick start
 
 ### Try the demo
@@ -298,6 +304,8 @@ detection mode, recipes and testing.
   positive rates by engine and attack type, fuzzing
 - [Comparison with ModSecurity](docs/modsecurity-comparison.md):
   detection, throughput, latency and memory with the same CRS
+- [Comparison with Coraza](docs/coraza-comparison.md): PrismWAF against
+  Coraza's own middleware with the same CRS
 - [Testing](docs/testing.md)
 - [Development](docs/development.md)
 

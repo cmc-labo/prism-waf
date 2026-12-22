@@ -27,6 +27,11 @@ type ruleset struct {
 	args    func(e *env) []string
 	// modsec runs ModSecurity in a container instead of PrismWAF.
 	modsec *modsec
+	// coraza, if positive, runs the go-proxy behind Coraza's own
+	// middleware with the CRS at this paranoia level instead of PrismWAF.
+	coraza int
+	// exclusions loads crsExclusions into coraza.
+	exclusions bool
 	// patterns limits the patterns, for rulesets that only make sense
 	// with some.
 	patterns []string
@@ -205,6 +210,10 @@ var rulesets = []ruleset{
 				"-openapi", e.openAPI,
 			}
 		}},
+	// Coraza's own net/http middleware with the same CRS, for comparison:
+	// see docs/coraza-comparison.md.
+	{name: "coraza-pl1", desc: "Coraza's net/http middleware with the OWASP CRS, paranoia level 1, in front of the go-proxy", coraza: 1},
+	{name: "coraza-pl2", desc: "Coraza's net/http middleware with the OWASP CRS, paranoia level 2, rule 942200 excluded for item names, in front of the go-proxy", coraza: 2, exclusions: true},
 	// ModSecurity v3 with the same CRS, for comparison: see
 	// docs/modsecurity-comparison.md. They need Docker and the image.
 	{name: "nginx", desc: "nginx in the ModSecurity image with ModSecurity's rule engine off: the cost of proxying alone", modsec: &modsec{engine: "off"}},
@@ -215,7 +224,8 @@ var rulesets = []ruleset{
 		patterns: []string{"get", "get-newconn"}},
 }
 
-// crsExclusions are the exclusions of the crs-pl2 and modsec-pl2 rulesets.
+// crsExclusions are the exclusions of the crs-pl2, coraza-pl2 and
+// modsec-pl2 rulesets.
 // Coraza names the arguments json.items.0.name, ModSecurity
 // json.items.array_0.name.
 const crsExclusions = `SecRuleUpdateTargetById 942200 "!ARGS:/^json\.items\.(?:array_)?[0-9]+\.name$/"

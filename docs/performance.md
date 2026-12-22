@@ -112,6 +112,8 @@ requests per second.
 The benchmark can also run nginx with ModSecurity v3 and the same CRS in
 Docker (rulesets `nginx`, `modsec-pl1` and `modsec-pl2`), which it runs only
 when named: see [Comparison with ModSecurity](modsecurity-comparison.md).
+Likewise `coraza-pl1` and `coraza-pl2` run Coraza's own middleware with the
+CRS: see [Comparison with Coraza](coraza-comparison.md).
 
 `-crs-max-args 4000` lets the 64 KB JSON body (3,400 values) through: with
 the default of 1000 it gets `400` (rule 9500001).
@@ -427,6 +429,7 @@ and `results.md` to `-out` (default `bench-results/`) after each ruleset.
 | `-light-rate` | `200` | Light load in requests per second; `0` to skip |
 | `-half-load` | `true` | Also measure at half of the max throughput |
 | `-waf-cpus`, `-bench-cpus` | `1`, `0` | CPUs for PrismWAF and for the load generator and backend |
+| `-waf-memory-max` | none | Memory limit of the WAF process without swap, e.g. `800M`, in a systemd user scope |
 
 On a machine with more CPUs, give PrismWAF several with `-waf-cpus 2-3`
 (`GOMAXPROCS` follows), and give the load generator enough CPUs that the
