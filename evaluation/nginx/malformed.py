@@ -5,7 +5,8 @@ status of each as a Markdown table. See docs/nginx-comparison.md.
     python3 evaluation/nginx/malformed.py nginx=127.0.0.1:8094 PrismWAF=127.0.0.1:8080
 
 A target that forwards a request to an application answering 200 shows
-200; "closed" means that it closed the connection without a response.
+200; "closed" means that it closed the connection without a response,
+and "invalid response" that its answer did not start with a status line.
 """
 import socket, sys
 
@@ -48,7 +49,10 @@ def status(addr, raw):
         s.close()
     if not data:
         return "closed"
-    return data.split(b"\r\n", 1)[0].split(b" ")[1].decode()
+    parts = data.split(b"\r\n", 1)[0].split(b" ")
+    if len(parts) < 2 or not parts[0].startswith(b"HTTP/"):
+        return "invalid response"
+    return parts[1].decode()
 
 
 def main():
@@ -59,4 +63,5 @@ def main():
         print("| %s | %s |" % (name, " | ".join(status(a, raw) for _, a in targets)))
 
 
-main()
+if __name__ == "__main__":
+    main()
