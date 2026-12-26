@@ -8,6 +8,7 @@ status of each as a Markdown table. See docs/nginx-comparison.md.
 A target that forwards a request to an application answering 200 shows
 200; "closed" means that it closed the connection without a response,
 and "invalid response" that its answer did not start with a status line.
+"no connection" means that the target could not be reached.
 """
 import socket, sys
 
@@ -33,7 +34,10 @@ CASES = [
 
 def status(addr, raw):
     host, port = addr.rsplit(":", 1)
-    s = socket.create_connection((host, int(port)), timeout=5)
+    try:
+        s = socket.create_connection((host, int(port)), timeout=5)
+    except OSError as e:
+        return "no connection (%s)" % (e.strerror or e)
     try:
         s.sendall(raw)
         data = b""
