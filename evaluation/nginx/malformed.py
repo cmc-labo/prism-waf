@@ -4,6 +4,7 @@ status of each as a Markdown table. See docs/nginx-comparison.md.
 
     python3 evaluation/nginx/malformed.py nginx=127.0.0.1:8094 PrismWAF=127.0.0.1:8080
     python3 evaluation/nginx/malformed.py 127.0.0.1:8080    # named by its address
+    python3 evaluation/nginx/malformed.py -k traversal 127.0.0.1:8080    # only the requests whose name contains "traversal"
 
 A target that forwards a request to an application answering 200 shows
 200; "closed" means that it closed the connection without a response,
@@ -61,15 +62,20 @@ def status(addr, raw):
 
 
 def main():
-    if len(sys.argv) < 2:
-        sys.exit("usage: malformed.py [name=]host:port ...")
+    args, only = sys.argv[1:], ""
+    if len(args) >= 2 and args[0] == "-k":
+        only, args = args[1].lower(), args[2:]
+    if not args:
+        sys.exit("usage: malformed.py [-k text] [name=]host:port ...")
+    cases = [c for c in CASES if only in c[0].lower()]
+    if not cases:
+        sys.exit("no request matches %r" % only)
     # A bare host:port is its own name.
-    targets = [t.split("=", 1) if "=" in t else (t, t) for t in sys.argv[1:]]
+    targets = [t.split("=", 1) if "=" in t else (t, t) for t in args]
     print("| Request | " + " | ".join(n for n, _ in targets) + " |")
     print("|---|" + "---|" * len(targets))
-    for name, raw in CASES:
+    for name, raw in cases:
         print("| %s | %s |" % (name, " | ".join(status(a, raw) for _, a in targets)))
-
 
 if __name__ == "__main__":
     main()
