@@ -5,6 +5,7 @@ status of each as a Markdown table. See docs/nginx-comparison.md.
     python3 evaluation/nginx/malformed.py nginx=127.0.0.1:8094 PrismWAF=127.0.0.1:8080
     python3 evaluation/nginx/malformed.py 127.0.0.1:8080    # named by its address
     python3 evaluation/nginx/malformed.py -k traversal 127.0.0.1:8080    # only the requests whose name contains "traversal"
+    python3 evaluation/nginx/malformed.py -l    # list the requests without sending them (with -k, those that match)
 
 A target that forwards a request to an application answering 200 shows
 200; "closed" means that it closed the connection without a response,
@@ -62,12 +63,18 @@ def status(addr, raw):
 
 
 def main():
-    args, only = sys.argv[1:], ""
+    args, only, listing = sys.argv[1:], "", False
+    if args[:1] == ["-l"]:
+        listing, args = True, args[1:]
     if len(args) >= 2 and args[0] == "-k":
         only, args = args[1].lower(), args[2:]
-    if not args:
-        sys.exit("usage: malformed.py [-k text] [name=]host:port ...")
     cases = [c for c in CASES if only in c[0].lower()]
+    if listing:
+        for name, _ in cases:
+            print(name)
+        return
+    if not args:
+        sys.exit("usage: malformed.py [-l] [-k text] [name=]host:port ...")
     if not cases:
         sys.exit("no request matches %r" % only)
     # A bare host:port is its own name.
