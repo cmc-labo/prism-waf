@@ -12,7 +12,9 @@ A target that forwards a request to an application answering 200 shows
 and "invalid response" that its answer did not start with a status line.
 "no connection" means that the target could not be reached.
 """
-import socket, sys
+import argparse
+import socket
+import sys
 
 CASES = [
     ("Path traversal above the root", b"GET /../../etc/passwd HTTP/1.1\r\nHost: x\r\n\r\n"),
@@ -63,26 +65,26 @@ def status(addr, raw):
 
 
 def main():
-    args, only, listing = sys.argv[1:], "", False
-    if args[:1] == ["-l"]:
-        listing, args = True, args[1:]
-    if len(args) >= 2 and args[0] == "-k":
-        only, args = args[1].lower(), args[2:]
-    cases = [c for c in CASES if only in c[0].lower()]
-    if listing:
+    p = argparse.ArgumentParser(description="Send raw, malformed HTTP/1.1 requests and print the status of each target as a Markdown table.")
+    p.add_argument("-l", action="store_true", help="list the requests without sending them")
+    p.add_argument("-k", metavar="text", default="", help="only the requests whose name contains text (case ignored)")
+    p.add_argument("targets", nargs="*", metavar="[name=]host:port", help="where to send; a bare host:port is its own name")
+    a = p.parse_args()
+    cases = [c for c in CASES if a.k.lower() in c[0].lower()]
+    if a.l:
         for name, _ in cases:
             print(name)
         return
-    if not args:
-        sys.exit("usage: malformed.py [-l] [-k text] [name=]host:port ...")
+    if not a.targets:
+        p.error("no target given")
     if not cases:
-        sys.exit("no request matches %r" % only)
-    # A bare host:port is its own name.
-    targets = [t.split("=", 1) if "=" in t else (t, t) for t in args]
+        sys.exit("no request matches %r" % a.k)
+    targets = [t.split("=", 1) if "=" in t else (t, t) for t in a.targets]
     print("| Request | " + " | ".join(n for n, _ in targets) + " |")
     print("|---|" + "---|" * len(targets))
     for name, raw in cases:
-        print("| %s | %s |" % (name, " | ".join(status(a, raw) for _, a in targets)))
+        print("| %s | %s |" % (name, " | ".join(status(addr, raw) for _, addr in targets)))
+
 
 if __name__ == "__main__":
     main()
