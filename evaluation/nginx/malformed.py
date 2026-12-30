@@ -36,10 +36,10 @@ CASES = [
 ]
 
 
-def status(addr, raw):
+def status(addr, raw, timeout=5):
     host, port = addr.rsplit(":", 1)
     try:
-        s = socket.create_connection((host, int(port)), timeout=5)
+        s = socket.create_connection((host, int(port)), timeout=timeout)
     except OSError as e:
         return "no connection (%s)" % (e.strerror or e)
     try:
@@ -68,6 +68,7 @@ def main():
     p = argparse.ArgumentParser(description="Send raw, malformed HTTP/1.1 requests and print the status of each target as a Markdown table.")
     p.add_argument("-l", action="store_true", help="list the requests without sending them")
     p.add_argument("-k", metavar="text", default="", help="only the requests whose name contains text (case ignored)")
+    p.add_argument("-t", metavar="seconds", type=float, default=5, help="time to wait for each connection and response (default 5)")
     p.add_argument("targets", nargs="*", metavar="[name=]host:port", help="where to send; a bare host:port is its own name")
     a = p.parse_args()
     cases = [c for c in CASES if a.k.lower() in c[0].lower()]
@@ -83,7 +84,7 @@ def main():
     print("| Request | " + " | ".join(n for n, _ in targets) + " |")
     print("|---|" + "---|" * len(targets))
     for name, raw in cases:
-        print("| %s | %s |" % (name, " | ".join(status(addr, raw) for _, addr in targets)))
+        print("| %s | %s |" % (name, " | ".join(status(addr, raw, a.t) for _, addr in targets)))
 
 
 if __name__ == "__main__":
