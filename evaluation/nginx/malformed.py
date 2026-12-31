@@ -68,6 +68,7 @@ def main():
     p = argparse.ArgumentParser(description="Send raw, malformed HTTP/1.1 requests and print the status of each target as a Markdown table.")
     p.add_argument("-l", action="store_true", help="list the requests without sending them")
     p.add_argument("-k", metavar="text", default="", help="only the requests whose name contains text (case ignored)")
+    p.add_argument("-d", action="store_true", help="only the requests that the targets answer differently")
     p.add_argument("-t", metavar="seconds", type=float, default=5, help="time to wait for each connection and response (default 5)")
     p.add_argument("targets", nargs="*", metavar="[name=]host:port", help="where to send; a bare host:port is its own name")
     a = p.parse_args()
@@ -84,7 +85,10 @@ def main():
     print("| Request | " + " | ".join(n for n, _ in targets) + " |")
     print("|---|" + "---|" * len(targets))
     for name, raw in cases:
-        print("| %s | %s |" % (name, " | ".join(status(addr, raw, a.t) for _, addr in targets)))
+        row = [status(addr, raw, a.t) for _, addr in targets]
+        if a.d and len(set(row)) == 1:
+            continue
+        print("| %s | %s |" % (name, " | ".join(row)))
 
 
 if __name__ == "__main__":
