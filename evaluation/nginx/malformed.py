@@ -6,6 +6,7 @@ status of each as a Markdown table. See docs/nginx-comparison.md.
     python3 evaluation/nginx/malformed.py 127.0.0.1:8080    # named by its address
     python3 evaluation/nginx/malformed.py -k traversal 127.0.0.1:8080    # only the requests whose name contains "traversal"
     python3 evaluation/nginx/malformed.py -l    # list the requests without sending them (with -k, those that match)
+    python3 evaluation/nginx/malformed.py -d nginx=127.0.0.1:8094 PrismWAF=127.0.0.1:8080    # only the requests answered differently
 
 A target that forwards a request to an application answering 200 shows
 200; "closed" means that it closed the connection without a response,
@@ -68,7 +69,7 @@ def main():
     p = argparse.ArgumentParser(description="Send raw, malformed HTTP/1.1 requests and print the status of each target as a Markdown table.")
     p.add_argument("-l", action="store_true", help="list the requests without sending them")
     p.add_argument("-k", metavar="text", default="", help="only the requests whose name contains text (case ignored)")
-    p.add_argument("-d", action="store_true", help="only the requests that the targets answer differently")
+    p.add_argument("-d", action="store_true", help="only the requests that the targets answer differently (needs at least two targets)")
     p.add_argument("-t", metavar="seconds", type=float, default=5, help="time to wait for each connection and response (default 5)")
     p.add_argument("targets", nargs="*", metavar="[name=]host:port", help="where to send; a bare host:port is its own name")
     a = p.parse_args()
@@ -79,6 +80,8 @@ def main():
         return
     if not a.targets:
         p.error("no target given")
+    if a.d and len(a.targets) < 2:
+        p.error("-d compares targets: give at least two")
     if not cases:
         sys.exit("no request matches %r" % a.k)
     targets = [t.split("=", 1) if "=" in t else (t, t) for t in a.targets]
