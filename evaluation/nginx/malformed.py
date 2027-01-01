@@ -87,11 +87,15 @@ def main():
     targets = [t.split("=", 1) if "=" in t else (t, t) for t in a.targets]
     print("| Request | " + " | ".join(n for n, _ in targets) + " |")
     print("|---|" + "---|" * len(targets))
+    shown = 0
     for name, raw in cases:
         row = [status(addr, raw, a.t) for _, addr in targets]
         if a.d and len(set(row)) == 1:
             continue
         print("| %s | %s |" % (name, " | ".join(row)))
+        shown += 1
+    if not shown:
+        print("no differences in %d request(s)" % len(cases), file=sys.stderr)
 
 
 if __name__ == "__main__":
